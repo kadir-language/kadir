@@ -1,0 +1,35 @@
+[package]
+name = "kadir-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+[lints]
+workspace = true
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["async-rt", "json", "http-client", "http-server", "ws", "db"]
+async-rt = ["dep:tokio"]
+json = ["dep:serde_json"]
+http-client = ["async-rt", "json", "dep:reqwest"]
+http-server = ["async-rt", "json", "dep:axum"]
+ws = ["async-rt", "dep:tokio-tungstenite", "dep:futures-util"]
+db = ["async-rt", "json", "dep:sqlx"]
+gui = ["dep:eframe"]
+game = []
+game-window = ["game", "dep:eframe"]
+game-raylib = ["game"]
+
+[dependencies]
+unicode-segmentation = { workspace = true }
+tokio = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+eframe = { workspace = true, optional = true }
