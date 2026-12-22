@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kadir-diagnostics",
+    "crates/kadir-morphology",
+    "crates/kadir-syntax",
+    "crates/kadir-sema",
+    "crates/kadir-ir",
+    "crates/kadir-codegen",
+    "crates/kadir-runtime",
+    "crates/kadir-cli",
+]
+exclude = ["experiments/cranelift-spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+kadir-diagnostics = { path = "crates/kadir-diagnostics" }
+kadir-morphology = { path = "crates/kadir-morphology" }
+kadir-syntax = { path = "crates/kadir-syntax" }
+kadir-sema = { path = "crates/kadir-sema" }
+kadir-ir = { path = "crates/kadir-ir" }
+kadir-codegen = { path = "crates/kadir-codegen" }
+unicode-normalization = "0.1.26"
+unicode-segmentation = "1.14.0"
+tokio = { version = "1.50", features = ["rt-multi-thread", "net", "time", "sync", "fs", "macros", "signal"] }
+serde_json = "1.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+axum = "0.8"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+wasm-encoder = "0.244"
+wasmparser = "0.244"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+cranelift-codegen = { version = "=0.139.0", features = ["all-arch"] }
+cranelift-frontend = "=0.139.0"
+cranelift-module = "=0.139.0"
+cranelift-object = "=0.139.0"
+target-lexicon = "0.13"
+flate2 = "1.1.11"
+ring = "0.17.14"
+rustls = "0.23.49"
+rustls-pki-types = "1.16.0"
+tokio-rustls = "0.26.6"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+panic = "abort"
