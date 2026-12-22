@@ -1,0 +1,53 @@
+# KADİR
+
+Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten genel amaçlı programlama dili.
+
+- Kaynak uzantısı: `.ak`
+- Komut: `kadir`
+- Geliştirme dili: Rust (`1.100.1`, `edition = "2024"`)
+- Arka uç: Cranelift (`0.139.0`) + kendi IR'ımız (`kadir-ir`) + Rust Runtime (`libkadir_runtime.a`)
+
+## Durum
+- **Aşama 0 (Tasarım):** ✅ Tamamlandı.
+- **Aşama 1 (İlk native derleyici):** ✅ Tamamlandı (`de`, değişkenler, aritmetik, koşullar, ELF çıkışı).
+- **Aşama 2 (Temel programlama özellikleri):** ✅ Tamamlandı (`kere`, `sürece`, `döngüden çık`, `sonrakine geç`, `artır/azalt`, metin içi `{ad}`, Türkçe ek çözümleme, iç içe bloklar).
+- **Aşama 3 (Veri yapıları, girdi ve işler):** ✅ Tamamlandı (RC+COW listeler, ekleme-sıralı sözlükler, iç içe yapılar, `sor`, işler/parametreler/özyineleme/monomorphization, bellek sızıntısı denetimi).
+- **Aşama 4 (Hata yakalama, dosyalar, metin, tarih/saat, REPL ve proje araçları):** ✅ Tamamlandı (4A–4F uygulandı, test edildi ve native ELF olarak doğrulandı).
+- **Aşama 5 (Web, ağ, veritabanı ve WebAssembly):** ✅ Tamamlandı (5A–5G: Tokio asenkron runtime, JSON, Reqwest HTTPS istemcisi, Axum HTTP sunucusu, WebSocket, SQLx SQLite ve WebAssembly + JS köprüsü).
+- **Aşama 6 (Masaüstü, mobil, yaşam döngüsü ve çapraz hedefler):** ✅ Tamamlandı (6A–6G: 5 hedef nesne üretimi, `egui`/`eframe` C ABI GUI, yaşam döngüsü olayları, Android/iOS kabuk şablonları ve `kadir paketle`; platform SDK kısıtlamaları [PLATFORM-TARGETS.md](docs/PLATFORM-TARGETS.md) içinde belgeli).
+- **Aşama 7 (Oyun geliştirme altyapısı):** ✅ Tamamlandı (7A–7G: Game Runtime, 2D grafik/sprite, `geçen_süre` tabanlı oyun döngüsü, gerçek pencere + headless doğrulama, klavye/fare girişi, AABB/daire çarpışma, ses ve oynanabilir ilk 2D oyun `examples/oyun_ilk.ak`; `raylib` prototip ve Godot GDExtension canlı editör doğrulaması bekliyor).
+- **Aşama 8 (Kullanıcı tanımlı türler, kayıtlar ve modüller):** ✅ Tamamlandı (8A–8G: `tür tanımla`, kayıt oluşturma, Türkçe iyelik/hâl eki çözümleme, iç içe kayıtlar ve RC+COW, yapısal eşitlik, `kütüphanesini kullan.` / `dışarıya aç.`, çok dosyalı derleme, döngü/güvenlik/çakışma denetimi ve native ELF doğrulama).
+
+## Kullanım
+```bash
+cargo build --workspace
+./target/debug/kadir derle examples/test.ak -o test
+./test
+```
+
+## Proje Yapısı
+- `crates/kadir-diagnostics` — Konum (`Span`), `SourceMap` ve Türkçe hata raporlama
+- `crates/kadir-morphology` — Türkçe büyük/küçük harf, NFC, ek çözümleme ve ünlü/ünsüz uyumu
+- `crates/kadir-syntax` — Elle yazılmış lexer, AST ve ayrıştırıcı
+- `crates/kadir-sema` — Ek çözümleme, kapsam/gölgeleme denetimi ve tip çıkarımı
+- `crates/kadir-ir` — Hedefe bağımsız, tipli ara temsil (KADİR IR) ve doğrulayıcı
+- `crates/kadir-codegen` — `Backend` trait'i ve Cranelift arka ucu
+- `crates/kadir-runtime` — C ABI (`#[unsafe(no_mangle)]`) çalışma zamanı kitaplığı (`libkadir_runtime.a`)
+- `crates/kadir-cli` — `kadir` komut satırı derleyicisi (`kadir` REPL, `derle`, `çalıştır`, `denetle`, `ir`, `asm`, `yeni`, `test`, `biçimle`, `bilgi`)
+- `examples/` — Örnek `.ak` programları
+- `docs/` — Dil kılavuzu, gramer ve mimari belgeler
+
+## Tasarım Belgeleri
+| Belge | İçerik |
+|---|---|
+| [docs/VISION.md](docs/VISION.md) | Vizyon, felsefe, kapsam dışı olanlar |
+| [docs/LANGUAGE-GUIDE.md](docs/LANGUAGE-GUIDE.md) | Dil Kılavuzu 0.1 |
+| [docs/GRAMMAR.md](docs/GRAMMAR.md) | Sözcük ve cümle kalıbı grameri, ayrılmış sözcükler |
+| [docs/TURKISH-MORPHOLOGY.md](docs/TURKISH-MORPHOLOGY.md) | Türkçe ek sistemi, büyük/küçük harf, ses olayları |
+| [docs/TYPE-SYSTEM.md](docs/TYPE-SYSTEM.md) | Tip sistemi ve kapsam kuralları |
+| [docs/MEMORY-MODEL.md](docs/MEMORY-MODEL.md) | Bellek modeli |
+| [docs/COMPILER-ARCHITECTURE.md](docs/COMPILER-ARCHITECTURE.md) | Derleyici mimarisi, crate yapısı, IR |
+| [docs/RUNTIME.md](docs/RUNTIME.md) | Runtime ve C ABI |
+| [docs/BACKEND-COMPARISON.md](docs/BACKEND-COMPARISON.md) | LLVM / Cranelift / Wasm karşılaştırması |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Yol haritası ve kabul ölçütleri |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Teknik karar kayıtları |
