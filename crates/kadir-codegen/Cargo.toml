@@ -1,0 +1,19 @@
+[package]
+name = "kadir-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+[lints]
+workspace = true
+[dependencies]
+kadir-ir.workspace = true
+kadir-runtime = { path = "../kadir-runtime" }
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+target-lexicon.workspace = true
+wasm-encoder.workspace = true
+wasmparser.workspace = true
