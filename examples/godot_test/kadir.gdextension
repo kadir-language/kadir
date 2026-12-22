@@ -1,0 +1,8 @@
+[configuration]
+entry_symbol = "kadir_godot_baslat"
+compatibility_minimum = "4.2"
+
+[libraries]
+linux.debug.x86_64 = "res://bin/libkadir_runtime.so"
+windows.debug.x86_64 = "res://bin/kadir_runtime.dll"
+macos.debug = "res://bin/libkadir_runtime.dylib"
