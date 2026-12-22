@@ -1,0 +1,5004 @@
+//! Anlam ve tip denetimi: AST → tipli AST (TAST).
+//!
+//! Kurallar (bkz. docs/TYPE-SYSTEM.md §8):
+//! * `olsun` yalnızca yeni değişken yaratır; ad görünür herhangi bir kapsamda varsa hata (gölgeleme yok).
+//! * `artık … olsun` yalnızca günceller; ad yoksa hata; tür değişmez.
+//! * `artır`/`azalt` ve liste/sözlük ekleri Türkçe ek motoruyla kapsam üzerinden çözülür.
+//! * Bölüm sonunda o bölümde tanımlanan adlar yok olur.
+//! * `döngüden çık.` ve `sonrakine geç.` yalnızca döngü içinde geçerlidir.
+
+use kadir_diagnostics::{Diagnostic, Phase, SourceMap, Span};
+use kadir_morphology::{self as morph, Case, ResolveResult};
+use kadir_syntax::ast::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Tam,
+    Ondalik,
+    Metin,
+    Mantik,
+    Liste(Box<Ty>),
+    Sozluk(Box<Ty>, Box<Ty>),
+    Json,
+    HttpResp,
+    WsConn,
+    DbConn,
+    Kayit(u32),
+    /// Boş liste/sözlük gibi henüz eleman türü belirlenmemiş yer tutucu.
+    Bilinmeyen,
+    /// Hata zehri: art arda hata üretmemek için.
+    Hata,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecordFieldSchema {
+    pub name: String,
+    pub key: String,
+    pub ty: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecordSchema {
+    pub id: u32,
+    pub name: String,
+    pub key: String,
+    pub fields: Vec<RecordFieldSchema>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedModule {
+    pub unit_id: String,
+    pub alias_key: String,
+    pub display_name: String,
+    pub program: Program,
+    /// `kullan` takma adından (`alias_key`) hedef birimin `unit_id`'sine eşleme (yalıtılmış kapsam).
+    pub visible_imports: HashMap<String, String>,
+}
+
+impl Ty {
+    pub fn ad(&self) -> String {
+        match self {
+            Ty::Tam => "tam sayı".into(),
+            Ty::Ondalik => "ondalıklı sayı".into(),
+            Ty::Metin => "metin".into(),
+            Ty::Mantik => "doğru/yanlış değeri".into(),
+            Ty::Liste(ic) => {
+                if **ic == Ty::Bilinmeyen {
+                    "boş liste".into()
+                } else {
+                    format!("{} listesi", ic.ad())
+                }
+            }
+            Ty::Sozluk(k, v) => {
+                if **k == Ty::Bilinmeyen || **v == Ty::Bilinmeyen {
+                    "boş sözlük".into()
+                } else {
+                    format!("{} -> {} sözlüğü", k.ad(), v.ad())
+                }
+            }
+            Ty::Json => "JSON".into(),
+            Ty::HttpResp => "HTTP yanıtı".into(),
+            Ty::WsConn => "WebSocket bağlantısı".into(),
+            Ty::DbConn => "veritabanı bağlantısı".into(),
+            Ty::Kayit(id) => format!("kayıt(#{id})"),
+            Ty::Bilinmeyen => "belirsiz tür".into(),
+            Ty::Hata => "hatalı değer".into(),
+        }
+    }
+    fn sayisal(&self) -> bool {
+        matches!(self, Ty::Tam | Ty::Ondalik)
+    }
+    pub fn is_heap(&self) -> bool {
+        matches!(
+            self,
+            Ty::Metin | Ty::Liste(_) | Ty::Sozluk(_, _) | Ty::Json | Ty::HttpResp | Ty::Kayit(_)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VarId(pub u32);
+
+#[derive(Clone, Debug)]
+pub struct VarInfo {
+    pub name: String,
+    pub ty: Ty,
+    pub readonly: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TBin {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Rem,
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug)]
+pub enum TTemplatePart {
+    Lit(String),
+    Var(VarId, Ty),
+}
+
+#[derive(Clone, Debug)]
+pub struct TExpr {
+    pub kind: TExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TExprKind {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Var(VarId),
+    EmptyList,
+    EmptyDict,
+    EmptyJsonObj,
+    EmptyJsonArr,
+    JsonValid(Box<TExpr>),
+    JsonField {
+        target: Box<TExpr>,
+        key: Box<TExpr>,
+    },
+    JsonArrayAt {
+        target: Box<TExpr>,
+        index: Box<TExpr>,
+    },
+    JsonLen(VarId),
+    JsonContains {
+        container: VarId,
+        key: Box<TExpr>,
+    },
+    HttpReqBody,
+    HttpReqPath,
+    GuiReadInput(Box<TExpr>),
+    GameKeyDown(Box<TExpr>),
+    GameCollide(String, String),
+    GameDeltaTime,
+    ListLit(Vec<TExpr>),
+    Index {
+        target: Box<TExpr>,
+        index: Box<TExpr>,
+    },
+    DictIndex {
+        target: Box<TExpr>,
+        key: Box<TExpr>,
+    },
+    ListLen(VarId),
+    DictLen(VarId),
+    TextLen(VarId),
+    TextIndex {
+        target: Box<TExpr>,
+        index: Box<TExpr>,
+    },
+    Contains {
+        container: VarId,
+        item: Box<TExpr>,
+    },
+    DictContains {
+        container: VarId,
+        key: Box<TExpr>,
+    },
+    TextContains {
+        container: VarId,
+        needle: Box<TExpr>,
+    },
+    TextStartsWith {
+        text: Box<TExpr>,
+        prefix: Box<TExpr>,
+    },
+    TextEndsWith {
+        text: Box<TExpr>,
+        suffix: Box<TExpr>,
+    },
+    TextSlice {
+        text: VarId,
+        start: Box<TExpr>,
+        end: Box<TExpr>,
+    },
+    TextConcat(Box<TExpr>, Box<TExpr>),
+    MonotonicMs,
+    Neg(Box<TExpr>),
+    Not(Box<TExpr>),
+    IntToFloat(Box<TExpr>),
+    Bin(TBin, Box<TExpr>, Box<TExpr>),
+    /// `operand` türü: karşılaştırılan işlenenlerin (aynı) türü.
+    Cmp(CmpOp, Ty, Box<TExpr>, Box<TExpr>),
+    RecordNew {
+        record_id: u32,
+        field_types: Vec<Ty>,
+        values: Vec<TExpr>,
+    },
+    RecordFieldGet {
+        target: Box<TExpr>,
+        field_idx: u32,
+        field_ty: Ty,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TStmt {
+    pub kind: TStmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TStmtKind {
+    /// İlk değer ataması (yeni değişken).
+    Define(VarId, TExpr),
+    Update(VarId, TExpr),
+    Say(TExpr),
+    SayTemplate(Vec<TTemplatePart>),
+    If {
+        arms: Vec<(TExpr, Vec<TStmt>)>,
+        otherwise: Option<Vec<TStmt>>,
+    },
+    RepeatCount {
+        count: TExpr,
+        body: Vec<TStmt>,
+    },
+    RepeatWhile {
+        cond: TExpr,
+        body: Vec<TStmt>,
+    },
+    Break,
+    Continue,
+    ListPush {
+        target: VarId,
+        item: TExpr,
+    },
+    ListRemoveVal {
+        target: VarId,
+        item: TExpr,
+    },
+    ListRemoveAt {
+        target: VarId,
+        index: TExpr,
+    },
+    ListSetAt {
+        target: VarId,
+        index: TExpr,
+        value: TExpr,
+    },
+    ListSort {
+        target: VarId,
+        descending: bool,
+    },
+    ListClear {
+        target: VarId,
+    },
+    ForEach {
+        container: VarId,
+        var: VarId,
+        body: Vec<TStmt>,
+    },
+    DictSet {
+        target: VarId,
+        key: TExpr,
+        value: TExpr,
+    },
+    DictRemove {
+        target: VarId,
+        key: TExpr,
+    },
+    DictForEach {
+        container: VarId,
+        key_var: VarId,
+        val_var: VarId,
+        body: Vec<TStmt>,
+    },
+    Ask {
+        prompt: TExpr,
+        target: VarId,
+        var_name: String,
+        kind: AskKind,
+    },
+    FuncCall {
+        func_idx: u32,
+        args: Vec<TExpr>,
+        result_into: Option<VarId>,
+    },
+    Return(Option<TExpr>),
+    Try {
+        try_body: Vec<TStmt>,
+        err_var: VarId,
+        catch_body: Vec<TStmt>,
+    },
+    FileRead {
+        path: TExpr,
+        target: VarId,
+    },
+    FileWrite {
+        content: VarId,
+        path: TExpr,
+        append: bool,
+    },
+    PathDelete {
+        path: TExpr,
+        is_dir: bool,
+    },
+    FileCopy {
+        src: TExpr,
+        dst: TExpr,
+    },
+    FileRename {
+        old: TExpr,
+        new: TExpr,
+    },
+    DirCreate {
+        path: TExpr,
+    },
+    DirList {
+        path: TExpr,
+        target: VarId,
+    },
+    TextTransform {
+        target: VarId,
+        kind: TextTransformKind,
+    },
+    TextReplace {
+        target: VarId,
+        old: TExpr,
+        new: TExpr,
+    },
+    TextSplit {
+        target: VarId,
+        sep: TExpr,
+        result: VarId,
+    },
+    NowTime {
+        kind: NowTimeKind,
+        target: VarId,
+    },
+    TimeAdd {
+        target: VarId,
+        amount: TExpr,
+        is_hours: bool,
+        result: VarId,
+    },
+    DateDiff {
+        t1: TExpr,
+        t2: TExpr,
+        result: VarId,
+    },
+    JsonParse {
+        text: TExpr,
+        target: VarId,
+    },
+    JsonStringify {
+        json: VarId,
+        target: VarId,
+    },
+    JsonSetField {
+        target: VarId,
+        key: TExpr,
+        value: TExpr,
+    },
+    JsonPush {
+        target: VarId,
+        item: TExpr,
+    },
+    JsonRemove {
+        target: VarId,
+        key: TExpr,
+    },
+    HttpRequest {
+        method: String,
+        url: TExpr,
+        body: Option<TExpr>,
+        is_json: bool,
+        target: VarId,
+    },
+    HttpRespField {
+        resp: VarId,
+        is_status: bool,
+        target: VarId,
+    },
+    HttpServerNew,
+    HttpRoute {
+        method: String,
+        path: String,
+        handler_func_idx: u32,
+    },
+    HttpReply {
+        status: Option<TExpr>,
+        body: TExpr,
+        is_json: bool,
+    },
+    HttpServe {
+        port: TExpr,
+        port_out: Option<VarId>,
+    },
+    HttpServerStop,
+    WsConnect {
+        url: TExpr,
+        target: VarId,
+    },
+    WsSend {
+        conn: VarId,
+        msg: TExpr,
+    },
+    WsRecv {
+        conn: VarId,
+        target: VarId,
+    },
+    WsClose {
+        conn: VarId,
+    },
+    DbConnect {
+        path: TExpr,
+        target: VarId,
+    },
+    DbExec {
+        db: VarId,
+        sql: TExpr,
+        params: Option<TExpr>,
+    },
+    DbQuery {
+        db: VarId,
+        sql: TExpr,
+        params: Option<TExpr>,
+        target: VarId,
+    },
+    DbTx {
+        db: VarId,
+        op: DbTxOp,
+    },
+    DbClose {
+        db: VarId,
+    },
+    GuiApp {
+        name: Option<TExpr>,
+        body: Vec<TStmt>,
+    },
+    GuiWindowProp {
+        title: Option<TExpr>,
+        width: Option<TExpr>,
+        height: Option<TExpr>,
+    },
+    GuiAddWidget {
+        kind: GuiWidgetKind,
+        text: TExpr,
+        hint: Option<TExpr>,
+    },
+    GuiOnClick {
+        button: TExpr,
+        handler_func_idx: u32,
+    },
+    GuiLifecycle {
+        kind: GuiLifecycleKind,
+        handler_func_idx: u32,
+    },
+    GuiMessage(TExpr),
+    GuiRun,
+    GameApp(Vec<TStmt>),
+    GameWindowProp {
+        title: Option<TExpr>,
+        width: Option<TExpr>,
+        height: Option<TExpr>,
+    },
+    GameEntity {
+        name: String,
+        x: Box<TExpr>,
+        y: Box<TExpr>,
+        w: Box<TExpr>,
+        h: Box<TExpr>,
+        color: Box<TExpr>,
+    },
+    GameLoop {
+        handler_func_idx: u32,
+    },
+    GameClear(TExpr),
+    GameDrawEntity(String),
+    GameDrawText {
+        text: TExpr,
+        x: Option<TExpr>,
+        y: Option<TExpr>,
+    },
+    GameMoveEntity {
+        name: String,
+        dir: GameDir,
+        amount: TExpr,
+    },
+    GamePlaySound(TExpr),
+    GameStart,
+    GameStop,
+    RecordFieldUpdate {
+        target_var: VarId,
+        path: Vec<(u32, u32, Ty)>,
+        value: TExpr,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TFunc {
+    pub symbol_name: String,
+    pub param_count: usize,
+    pub vars: Vec<VarInfo>,
+    pub ret: Option<Ty>,
+    pub body: Vec<TStmt>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TProgram {
+    pub vars: Vec<VarInfo>,
+    pub stmts: Vec<TStmt>,
+    pub funcs: Vec<TFunc>,
+    pub records: Vec<RecordSchema>,
+}
+
+pub struct CheckResult {
+    pub program: TProgram,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl CheckResult {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == kadir_diagnostics::Severity::Hata)
+    }
+}
+
+#[derive(Clone)]
+struct FuncDefInfo {
+    global_key: String,
+    owner_mod: usize,
+    name: Ident,
+    params: Vec<Ident>,
+    body: Vec<Stmt>,
+}
+
+#[derive(Clone, Default)]
+struct ModuleScope {
+    _display_name: String,
+    local_funcs: HashMap<String, String>,
+    local_records: HashMap<String, u32>,
+    exported_funcs: HashMap<String, String>,
+    exported_records: HashMap<String, u32>,
+    imported: HashMap<String, usize>,
+}
+
+#[derive(Clone)]
+enum InstState {
+    Checking(Option<Ty>),
+    Done(Option<Ty>),
+}
+
+struct FuncRegistry {
+    defs: HashMap<String, FuncDefInfo>,
+    instances: HashMap<(String, Vec<Ty>), usize>,
+    states: Vec<InstState>,
+    funcs: Vec<Option<TFunc>>,
+    records: Vec<RecordSchema>,
+    mod_scopes: Vec<ModuleScope>,
+}
+
+pub fn check(program: &Program, sm: &SourceMap) -> CheckResult {
+    check_with_modules(program, &[], sm)
+}
+
+pub fn check_with_modules(
+    program: &Program,
+    modules: &[ImportedModule],
+    sm: &SourceMap,
+) -> CheckResult {
+    check_with_module_graph(program, modules, &HashMap::new(), sm)
+}
+
+pub fn check_with_module_graph(
+    program: &Program,
+    modules: &[ImportedModule],
+    root_visible_imports: &HashMap<String, String>,
+    sm: &SourceMap,
+) -> CheckResult {
+    let mut reg = FuncRegistry {
+        defs: HashMap::new(),
+        instances: HashMap::new(),
+        states: Vec::new(),
+        funcs: Vec::new(),
+        records: Vec::new(),
+        mod_scopes: Vec::with_capacity(modules.len() + 1),
+    };
+    let mut diags = Vec::new();
+    let total_units = modules.len() + 1;
+    let mut mod_alias_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut unit_id_to_idx: HashMap<String, usize> = HashMap::new();
+    for (idx, m) in modules.iter().enumerate() {
+        mod_alias_to_idx.insert(m.alias_key.clone(), idx);
+        if !m.unit_id.is_empty() {
+            unit_id_to_idx.insert(m.unit_id.clone(), idx);
+        }
+    }
+
+    struct RawRecDef {
+        name: Ident,
+        fields: Vec<RecordFieldDef>,
+        global_id: u32,
+        unit_idx: usize,
+    }
+    let mut all_top_stmts: Vec<Vec<Stmt>> = vec![Vec::new(); total_units];
+    let mut raw_records: Vec<RawRecDef> = Vec::new();
+
+    for unit_idx in 0..total_units {
+        let (unit_prog, display_name) = if unit_idx < modules.len() {
+            (
+                &modules[unit_idx].program,
+                modules[unit_idx].display_name.clone(),
+            )
+        } else {
+            (program, "<ana>".to_string())
+        };
+        let mut ms = ModuleScope {
+            _display_name: display_name,
+            ..Default::default()
+        };
+        let mut pending_exports: Vec<(ExportKind, Ident)> = Vec::new();
+
+        for s in &unit_prog.stmts {
+            match &s.kind {
+                StmtKind::ModuleUse { path: _, name, .. } => {
+                    let visible_map = if unit_idx < modules.len() {
+                        &modules[unit_idx].visible_imports
+                    } else {
+                        root_visible_imports
+                    };
+                    let resolved_target = if !visible_map.is_empty() {
+                        visible_map
+                            .get(&name.key)
+                            .and_then(|uid| unit_id_to_idx.get(uid).copied())
+                    } else {
+                        mod_alias_to_idx.get(&name.key).copied()
+                    };
+                    if ms.imported.contains_key(&name.key) {
+                        diags.push(err(
+                            "K0360",
+                            name.span,
+                            format!("`{}` kütüphanesi bu dosyada zaten kullanılmış.", name.text),
+                        ));
+                    } else if let Some(target_idx) = resolved_target {
+                        ms.imported.insert(name.key.clone(), target_idx);
+                    } else {
+                        diags.push(err(
+                            "K0361",
+                            name.span,
+                            format!("`{}` kütüphanesi bulunamadı.", name.text),
+                        ));
+                    }
+                }
+                StmtKind::FuncDef { name, params, body } => {
+                    if ms.local_funcs.contains_key(&name.key) {
+                        diags.push(err(
+                            "K0340",
+                            name.span,
+                            format!("`{}` adında bir iş zaten tanımlanmış.", name.text),
+                        ));
+                    } else {
+                        let global_key = format!("__m{unit_idx}__{}", name.key);
+                        ms.local_funcs.insert(name.key.clone(), global_key.clone());
+                        reg.defs.insert(
+                            global_key.clone(),
+                            FuncDefInfo {
+                                global_key,
+                                owner_mod: unit_idx,
+                                name: name.clone(),
+                                params: params.clone(),
+                                body: body.clone(),
+                            },
+                        );
+                    }
+                }
+                StmtKind::RecordDef { name, fields } => {
+                    if ms.local_records.contains_key(&name.key) {
+                        diags.push(err(
+                            "K0350",
+                            name.span,
+                            format!("`{}` adında bir tür zaten tanımlanmış.", name.text),
+                        ));
+                    } else {
+                        let global_id = reg.records.len() as u32;
+                        ms.local_records.insert(name.key.clone(), global_id);
+                        reg.records.push(RecordSchema {
+                            id: global_id,
+                            name: name.text.clone(),
+                            key: name.key.clone(),
+                            fields: Vec::new(),
+                        });
+                        raw_records.push(RawRecDef {
+                            name: name.clone(),
+                            fields: fields.clone(),
+                            global_id,
+                            unit_idx,
+                        });
+                    }
+                }
+                StmtKind::Export { kind, name } => {
+                    pending_exports.push((*kind, name.clone()));
+                }
+                _ => all_top_stmts[unit_idx].push(s.clone()),
+            }
+        }
+
+        for (kind, name) in pending_exports {
+            match kind {
+                ExportKind::Func => {
+                    if let Some(gk) = ms.local_funcs.get(&name.key) {
+                        ms.exported_funcs.insert(name.key.clone(), gk.clone());
+                    } else {
+                        diags.push(err(
+                            "K0362",
+                            name.span,
+                            format!(
+                                "Dışarıya açılmak istenen `{}` işi bu dosyada tanımlı değil.",
+                                name.text
+                            ),
+                        ));
+                    }
+                }
+                ExportKind::Record => {
+                    if let Some(&rid) = ms.local_records.get(&name.key) {
+                        ms.exported_records.insert(name.key.clone(), rid);
+                    } else {
+                        diags.push(err(
+                            "K0363",
+                            name.span,
+                            format!(
+                                "Dışarıya açılmak istenen `{}` türü bu dosyada tanımlı değil.",
+                                name.text
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        reg.mod_scopes.push(ms);
+    }
+
+    // Alan türlerini çözümle ve yinelenen alan adlarını denetle
+    for rr in &raw_records {
+        let mut seen_fields: HashMap<String, Span> = HashMap::new();
+        let mut resolved_fields = Vec::with_capacity(rr.fields.len());
+        for f in &rr.fields {
+            if seen_fields.contains_key(&f.name.key) {
+                diags.push(err(
+                    "K0351",
+                    f.name.span,
+                    format!(
+                        "`{}` türünde `{}` alanı birden fazla kez tanımlanmış.",
+                        rr.name.text, f.name.text
+                    ),
+                ));
+                continue;
+            }
+            seen_fields.insert(f.name.key.clone(), f.name.span);
+            let ty = resolve_type_expr(&f.ty, rr.unit_idx, &reg.mod_scopes, f.span, &mut diags);
+            resolved_fields.push(RecordFieldSchema {
+                name: f.name.text.clone(),
+                key: f.name.key.clone(),
+                ty,
+            });
+        }
+        reg.records[rr.global_id as usize].fields = resolved_fields;
+    }
+
+    // Doğrudan veya dolaylı sonsuz boyutlu kayıt döngüsü denetimi (A -> B -> A)
+    for rr in &raw_records {
+        let mut visiting = vec![rr.global_id];
+        if has_direct_record_cycle(rr.global_id, &reg.records, &mut visiting) {
+            diags.push(terr(
+                "K0352",
+                rr.name.span,
+                format!(
+                    "`{}` türü doğrudan veya dolaylı olarak kendisini alan olarak içeremez; sonsuz boyutlu tür oluşur.",
+                    rr.name.text
+                ),
+            ));
+        }
+    }
+
+    let mut c = Checker {
+        sm,
+        reg: &mut reg,
+        cur_mod: 0,
+        vars: Vec::new(),
+        scopes: vec![HashMap::new()],
+        dead: HashMap::new(),
+        loop_depth: 0,
+        in_func_idx: None,
+        in_http_route: false,
+        cur_ret: None,
+        seen_void_ret: false,
+        diags,
+    };
+    let mut all_stmts = Vec::new();
+    for (unit_idx, unit_stmts) in all_top_stmts.iter().enumerate() {
+        c.cur_mod = unit_idx;
+        c.scopes = vec![HashMap::new()];
+        c.dead.clear();
+        let stmts = c.block_stmts(unit_stmts, false);
+        all_stmts.extend(stmts);
+    }
+    for (i, v) in c.vars.iter().enumerate() {
+        if has_unknown(&v.ty) {
+            let span = c
+                .scopes
+                .first()
+                .and_then(|s| {
+                    s.values()
+                        .find(|b| b.id.0 as usize == i)
+                        .map(|b| b.def_span)
+                })
+                .unwrap_or_default();
+            c.diags.push(terr(
+                "K0325",
+                span,
+                format!(
+                    "`{}` listesine/sözlüğüne hiç eleman eklemediğin için türünü anlayamadım.",
+                    v.name
+                ),
+            ));
+        }
+    }
+    let final_vars = c.vars;
+    let final_diags = c.diags;
+    let funcs = reg.funcs.into_iter().flatten().collect();
+    let records = reg.records;
+    CheckResult {
+        program: TProgram {
+            vars: final_vars,
+            stmts: all_stmts,
+            funcs,
+            records,
+        },
+        diagnostics: final_diags,
+    }
+}
+
+fn has_direct_record_cycle(cur: u32, records: &[RecordSchema], visiting: &mut Vec<u32>) -> bool {
+    let Some(schema) = records.get(cur as usize) else {
+        return false;
+    };
+    for f in &schema.fields {
+        if let Ty::Kayit(next_id) = f.ty {
+            if visiting.contains(&next_id) {
+                return true;
+            }
+            visiting.push(next_id);
+            let cyc = has_direct_record_cycle(next_id, records, visiting);
+            visiting.pop();
+            if cyc {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_record_ref(
+    module: Option<&Ident>,
+    name: &Ident,
+    unit_idx: usize,
+    mod_scopes: &[ModuleScope],
+    diags: &mut Vec<Diagnostic>,
+) -> Option<u32> {
+    let ms = &mod_scopes[unit_idx];
+    if let Some(m_id) = module {
+        let Some(&target_idx) = ms.imported.get(&m_id.key) else {
+            diags.push(err(
+                "K0361",
+                m_id.span,
+                format!("`{}` kütüphanesi bu dosyada kullanılmamış.", m_id.text),
+            ));
+            return None;
+        };
+        let target_ms = &mod_scopes[target_idx];
+        if let Some(&rid) = target_ms.exported_records.get(&name.key) {
+            Some(rid)
+        } else if target_ms.local_records.contains_key(&name.key) {
+            diags.push(err(
+                "K0364",
+                name.span,
+                format!(
+                    "`{}` kütüphanesindeki `{}` türü dışarıya açılmamış.",
+                    m_id.text, name.text
+                ),
+            ));
+            None
+        } else {
+            diags.push(err(
+                "K0353",
+                name.span,
+                format!(
+                    "`{}` kütüphanesinde `{}` adında bir tür yok.",
+                    m_id.text, name.text
+                ),
+            ));
+            None
+        }
+    } else if let Some(&rid) = ms.local_records.get(&name.key) {
+        Some(rid)
+    } else {
+        diags.push(err(
+            "K0353",
+            name.span,
+            format!("`{}` adında tanımlı bir tür yok.", name.text),
+        ));
+        None
+    }
+}
+
+fn resolve_type_expr(
+    te: &TypeExpr,
+    unit_idx: usize,
+    mod_scopes: &[ModuleScope],
+    _span: Span,
+    diags: &mut Vec<Diagnostic>,
+) -> Ty {
+    match te {
+        TypeExpr::Tam => Ty::Tam,
+        TypeExpr::Ondalik => Ty::Ondalik,
+        TypeExpr::Metin => Ty::Metin,
+        TypeExpr::Mantik => Ty::Mantik,
+        TypeExpr::Liste(ic) => Ty::Liste(Box::new(resolve_type_expr(
+            ic, unit_idx, mod_scopes, _span, diags,
+        ))),
+        TypeExpr::Sozluk(k, v) => Ty::Sozluk(
+            Box::new(resolve_type_expr(k, unit_idx, mod_scopes, _span, diags)),
+            Box::new(resolve_type_expr(v, unit_idx, mod_scopes, _span, diags)),
+        ),
+        TypeExpr::Kayit { module, name } => {
+            match resolve_record_ref(module.as_ref(), name, unit_idx, mod_scopes, diags) {
+                Some(rid) => Ty::Kayit(rid),
+                None => Ty::Hata,
+            }
+        }
+    }
+}
+
+fn has_unknown(ty: &Ty) -> bool {
+    match ty {
+        Ty::Bilinmeyen => true,
+        Ty::Liste(ic) => has_unknown(ic),
+        Ty::Sozluk(k, v) => has_unknown(k) || has_unknown(v),
+        _ => false,
+    }
+}
+
+fn occurs_in(needle: &Ty, haystack: &Ty) -> bool {
+    if needle == haystack {
+        return true;
+    }
+    match haystack {
+        Ty::Liste(ic) => occurs_in(needle, ic),
+        Ty::Sozluk(k, v) => occurs_in(needle, k) || occurs_in(needle, v),
+        _ => false,
+    }
+}
+
+struct Binding {
+    id: VarId,
+    def_span: Span,
+}
+
+struct Checker<'a> {
+    sm: &'a SourceMap,
+    reg: &'a mut FuncRegistry,
+    cur_mod: usize,
+    vars: Vec<VarInfo>,
+    scopes: Vec<HashMap<String, Binding>>,
+    dead: HashMap<String, (String, Span)>,
+    loop_depth: usize,
+    in_func_idx: Option<usize>,
+    in_http_route: bool,
+    cur_ret: Option<Ty>,
+    seen_void_ret: bool,
+    diags: Vec<Diagnostic>,
+}
+
+fn err(code: &'static str, span: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(Phase::Cozumleme, code, span, msg)
+}
+
+fn terr(code: &'static str, span: Span, msg: impl Into<String>) -> Diagnostic {
+    Diagnostic::error(Phase::Tur, code, span, msg)
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+impl<'a> Checker<'a> {
+    fn lookup(&self, key: &str) -> Option<&Binding> {
+        self.scopes.iter().rev().find_map(|s| s.get(key))
+    }
+
+    fn all_visible_keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for scope in &self.scopes {
+            for k in scope.keys() {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
+    fn closest(&self, key: &str) -> Option<String> {
+        let mut best: Option<(usize, String)> = None;
+        for scope in &self.scopes {
+            for (k, b) in scope {
+                let d = distance(key, k);
+                let limit = if key.chars().count() <= 3 { 1 } else { 2 };
+                if d <= limit && d > 0 && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                    best = Some((d, self.vars[b.id.0 as usize].name.clone()));
+                }
+            }
+        }
+        best.map(|(_, n)| n)
+    }
+
+    fn line_of(&self, span: Span) -> usize {
+        self.sm.line_col(span.start).0
+    }
+
+    fn undefined(&mut self, id: &Ident, update: bool) {
+        let name = &id.text;
+        let mut d = if let Some((shown, def)) = self.dead.get(&id.key) {
+            err(
+                "K0301",
+                id.span,
+                format!(
+                    "`{name}` yalnızca {}. satırdaki bölümün içinde vardı ve o bölüm bitince yok oldu. `{shown}` değerini dışarıda kullanacaksan, bölüme girmeden önce tanımlamalısın.",
+                    self.line_of(*def)
+                ),
+            )
+        } else if update {
+            err(
+                "K0302",
+                id.span,
+                format!(
+                    "`{name}` diye bir değişken bulamadım, bu yüzden değerini güncelleyemem. Yeni bir değişken oluşturacaksan `artık` demeden `{name} … olsun.` yaz."
+                ),
+            )
+        } else {
+            err(
+                "K0300",
+                id.span,
+                format!(
+                    "`{name}` diye bir değişken bulamadım. Önce `{name}` için bir değer belirlemelisin. Örneğin `{name} 0 olsun.`"
+                ),
+            )
+        };
+        if let Some(s) = self.closest(&id.key) {
+            d = d.with_help(format!(
+                "Benzer bir değişken var: `{s}`. Onu mu kastetmiştin?"
+            ));
+        }
+        self.diags.push(d);
+    }
+
+    fn block_stmts(&mut self, stmts: &[Stmt], new_scope: bool) -> Vec<TStmt> {
+        if new_scope {
+            self.scopes.push(HashMap::new());
+        }
+        let out: Vec<TStmt> = stmts.iter().filter_map(|s| self.stmt(s)).collect();
+        if new_scope {
+            let scope = self.scopes.pop().expect("kapsam yığını boş olamaz");
+            for (k, b) in scope {
+                self.dead
+                    .insert(k, (self.vars[b.id.0 as usize].name.clone(), b.def_span));
+            }
+        }
+        out
+    }
+
+    /// Türkçe ek motoru ile değişken başvurusu çözer.
+    fn resolve_word_ref(
+        &mut self,
+        target: &WordRef,
+        allowed: &[Option<Case>],
+        verb: &str,
+        update: bool,
+    ) -> Option<VarId> {
+        match target {
+            WordRef::Apostrophe { word, suffix, span } => {
+                let Some(b) = self.lookup(&word.key) else {
+                    self.undefined(word, update);
+                    return None;
+                };
+                let id = b.id;
+                let ok = allowed.iter().any(|c| match c {
+                    Some(case) => morph::suffix_belongs(*case, suffix),
+                    None => false,
+                });
+                if !ok {
+                    let want = allowed
+                        .iter()
+                        .flatten()
+                        .map(|c| c.ad())
+                        .collect::<Vec<_>>()
+                        .join(" veya ");
+                    self.diags.push(err(
+                        "K0306",
+                        *span,
+                        format!("`{verb}` ile {want} eki kullanılır; `'{suffix}` bu ek değil."),
+                    ));
+                    return None;
+                }
+                Some(id)
+            }
+            WordRef::Word(id) => {
+                let known = self.all_visible_keys();
+                match morph::resolve_word(&id.text, &known, allowed) {
+                    ResolveResult::Unique(cand) => self.lookup(&cand.stem_key).map(|b| b.id),
+                    ResolveResult::Ambiguous(cands) => {
+                        let isimler: Vec<String> = cands
+                            .iter()
+                            .filter_map(|c| {
+                                self.lookup(&c.stem_key)
+                                    .map(|b| self.vars[b.id.0 as usize].name.clone())
+                            })
+                            .collect();
+                        self.diags.push(err(
+                            "K0304",
+                            id.span,
+                            format!(
+                                "Kullandığın `{}` kelimesini birden fazla değişkenle eşleştirebiliyorum ({}). Hangisini kastettiğini anlayamadım. Değişken adlarından birini değiştirmeni öneririm.",
+                                id.text,
+                                isimler.join(", ")
+                            ),
+                        ));
+                        None
+                    }
+                    ResolveResult::NotFound { apostrophe_hint } => {
+                        if let Some(hint) = apostrophe_hint {
+                            self.diags.push(err(
+                                "K0305",
+                                id.span,
+                                format!(
+                                    "`{}` kelimesine ek yazarken kökü anlayamadım. Kesme işaretiyle yaz: `{hint}`.",
+                                    id.text
+                                ),
+                            ));
+                        } else {
+                            self.undefined(id, update);
+                        }
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    fn require_list(&mut self, id: VarId, span: Span, verb: &str) -> Option<Ty> {
+        match &self.vars[id.0 as usize].ty {
+            Ty::Liste(ic) => Some((**ic).clone()),
+            Ty::Hata => None,
+            diger => {
+                self.diags.push(terr(
+                    "K0326",
+                    span,
+                    format!(
+                        "`{}` bir liste değil ({}); bu işleme `{verb}` diyemem.",
+                        self.vars[id.0 as usize].name,
+                        diger.ad()
+                    ),
+                ));
+                None
+            }
+        }
+    }
+
+    /// Sözlük anahtar türünü doğrular ve sabitler.
+    fn unify_dict_key(&mut self, id: VarId, key_ty: &Ty, span: Span) -> bool {
+        if *key_ty == Ty::Hata {
+            return false;
+        }
+        if !matches!(key_ty, Ty::Tam | Ty::Metin | Ty::Mantik) {
+            self.diags.push(terr(
+                "K0331",
+                span,
+                format!(
+                    "Sözlük anahtarı yalnızca tam sayı, metin veya doğru/yanlış olabilir; {} anahtar olamaz.",
+                    key_ty.ad()
+                ),
+            ));
+            return false;
+        }
+        let cur = self.vars[id.0 as usize].ty.clone();
+        let Ty::Sozluk(k, v) = cur else { return false };
+        if *k == Ty::Bilinmeyen {
+            self.vars[id.0 as usize].ty = Ty::Sozluk(Box::new(key_ty.clone()), v);
+            return true;
+        }
+        if *k != *key_ty {
+            self.diags.push(terr(
+                "K0328",
+                span,
+                format!(
+                    "`{}` sözlüğünün anahtarları {} türünde; {} kullanamam.",
+                    self.vars[id.0 as usize].name,
+                    k.ad(),
+                    key_ty.ad()
+                ),
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn unify_dict_val(&mut self, id: VarId, val_ty: &Ty, span: Span) -> bool {
+        if *val_ty == Ty::Hata {
+            return false;
+        }
+        let cur = self.vars[id.0 as usize].ty.clone();
+        let Ty::Sozluk(k, v) = cur else { return false };
+        if *v == Ty::Bilinmeyen {
+            if occurs_in(&Ty::Sozluk(k.clone(), Box::new(val_ty.clone())), val_ty) {
+                self.diags.push(terr(
+                    "K0327",
+                    span,
+                    "Bir sözlüğü kendi değer türü olarak kullanamam (sonsuz tür oluşur).",
+                ));
+                return false;
+            }
+            self.vars[id.0 as usize].ty = Ty::Sozluk(k, Box::new(val_ty.clone()));
+            return true;
+        }
+        if *v != *val_ty {
+            self.diags.push(terr(
+                "K0328",
+                span,
+                format!(
+                    "`{}` sözlüğü değer olarak {} tutuyor; içine {} koyamam.",
+                    self.vars[id.0 as usize].name,
+                    v.ad(),
+                    val_ty.ad()
+                ),
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Liste eleman türü `Bilinmeyen` ise `item_ty` ile sabitler; değilse uyumu denetler.
+    fn unify_list_elem(&mut self, id: VarId, item_ty: &Ty, span: Span) -> bool {
+        if *item_ty == Ty::Hata {
+            return false;
+        }
+        let cur = self.vars[id.0 as usize].ty.clone();
+        let Ty::Liste(ref ic) = cur else { return false };
+        if **ic == Ty::Bilinmeyen {
+            if occurs_in(&cur, item_ty) {
+                self.diags.push(terr(
+                    "K0327",
+                    span,
+                    "Bir listeyi kendi eleman türü olarak kullanamam (sonsuz tür oluşur).",
+                ));
+                return false;
+            }
+            self.vars[id.0 as usize].ty = Ty::Liste(Box::new(item_ty.clone()));
+            return true;
+        }
+        if **ic != *item_ty {
+            self.diags.push(terr(
+                "K0328",
+                span,
+                format!(
+                    "`{}` listesi {} tutuyor; içine {} koyamam.",
+                    self.vars[id.0 as usize].name,
+                    ic.ad(),
+                    item_ty.ad()
+                ),
+            ));
+            return false;
+        }
+        true
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> Option<TStmt> {
+        match &s.kind {
+            StmtKind::Say(e) => {
+                if let ExprKind::Template(parts) = &e.kind {
+                    let mut tparts = Vec::with_capacity(parts.len());
+                    for p in parts {
+                        match p {
+                            TemplatePart::Lit(l) => tparts.push(TTemplatePart::Lit(l.clone())),
+                            TemplatePart::Var(id) => match self.lookup(&id.key) {
+                                Some(b) => {
+                                    let vid = b.id;
+                                    let ty = self.vars[vid.0 as usize].ty.clone();
+                                    tparts.push(TTemplatePart::Var(vid, ty));
+                                }
+                                None => {
+                                    self.undefined(id, false);
+                                }
+                            },
+                        }
+                    }
+                    return Some(TStmt {
+                        kind: TStmtKind::SayTemplate(tparts),
+                        span: s.span,
+                    });
+                }
+                let v = self.expr(e);
+                Some(TStmt {
+                    kind: TStmtKind::Say(v),
+                    span: s.span,
+                })
+            }
+            StmtKind::Define { name, value } => {
+                let v = self.expr(value);
+                if let Some(b) = self.lookup(&name.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        name.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Değerini değiştirmek istiyorsan `{shown} artık … olsun.` yaz."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: name.text.clone(),
+                    ty: v.ty.clone(),
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    name.key.clone(),
+                    Binding {
+                        id,
+                        def_span: name.span,
+                    },
+                );
+                self.dead.remove(&name.key);
+                Some(TStmt {
+                    kind: TStmtKind::Define(id, v),
+                    span: s.span,
+                })
+            }
+            StmtKind::Update { name, value } => {
+                let v = self.expr(value);
+                let Some(b) = self.lookup(&name.key) else {
+                    self.undefined(name, true);
+                    return None;
+                };
+                let id = b.id;
+                let def_line = self.line_of(b.def_span);
+                if self.vars[id.0 as usize].readonly {
+                    self.diags.push(err(
+                        "K0324",
+                        name.span,
+                        format!(
+                            "`{}` bir döngü değişkeni; döngü içinde değerini değiştiremezsin.",
+                            self.vars[id.0 as usize].name
+                        ),
+                    ));
+                    return None;
+                }
+                let vt = self.vars[id.0 as usize].ty.clone();
+                if v.ty != Ty::Hata && vt != Ty::Hata && v.ty != vt {
+                    // Boş liste güncelleme
+                    if matches!((&vt, &v.ty), (Ty::Liste(a), Ty::Liste(b)) if **b == Ty::Bilinmeyen && **a != Ty::Bilinmeyen)
+                    {
+                        return Some(TStmt {
+                            kind: TStmtKind::Update(id, v),
+                            span: s.span,
+                        });
+                    }
+                    let mut hint = String::new();
+                    if vt == Ty::Ondalik && v.ty == Ty::Tam {
+                        hint = " Ondalıklı bir değişkene tam sayı vermek için `2.0` gibi nokta ile yazabilirsin.".into();
+                    }
+                    self.diags.push(terr(
+                        "K0310",
+                        value.span,
+                        format!(
+                            "`{}` değişkeni {} tutuyor ({def_line}. satırda öyle başlattın) ama ona {} vermek istiyorsun. Bir değişkenin türü sonradan değişemez; başka bir ad kullanabilirsin.{hint}",
+                            self.vars[id.0 as usize].name,
+                            vt.ad(),
+                            v.ty.ad()
+                        ),
+                    ));
+                    return None;
+                }
+                Some(TStmt {
+                    kind: TStmtKind::Update(id, v),
+                    span: s.span,
+                })
+            }
+            StmtKind::Adjust {
+                target,
+                amount,
+                subtract,
+            } => {
+                let amt = self.expr(amount);
+                let id = self.resolve_word_ref(
+                    target,
+                    &[None, Some(Case::Accusative)],
+                    "artır/azalt",
+                    true,
+                )?;
+                if self.vars[id.0 as usize].readonly {
+                    self.diags.push(err(
+                        "K0324",
+                        s.span,
+                        format!(
+                            "`{}` bir döngü değişkeni; değerini değiştiremezsin.",
+                            self.vars[id.0 as usize].name
+                        ),
+                    ));
+                    return None;
+                }
+                let vt = self.vars[id.0 as usize].ty.clone();
+                if vt == Ty::Hata || amt.ty == Ty::Hata {
+                    return None;
+                }
+                if !vt.sayisal() {
+                    self.diags.push(terr(
+                        "K0322",
+                        s.span,
+                        format!(
+                            "`{}` bir sayı değil ({}); yalnızca sayılar artırılıp azaltılabilir.",
+                            self.vars[id.0 as usize].name,
+                            vt.ad()
+                        ),
+                    ));
+                    return None;
+                }
+                if !amt.ty.sayisal() {
+                    self.diags.push(terr(
+                        "K0322",
+                        amount.span,
+                        format!(
+                            "Artırma/azaltma miktarı sayı olmalı ama burada {} var.",
+                            amt.ty.ad()
+                        ),
+                    ));
+                    return None;
+                }
+                if vt == Ty::Tam && amt.ty == Ty::Ondalik {
+                    self.diags.push(terr(
+                        "K0322",
+                        amount.span,
+                        format!(
+                            "`{}` bir tam sayı; ona ondalıklı sayı ({}) ekleyemem.",
+                            self.vars[id.0 as usize].name,
+                            amt.ty.ad()
+                        ),
+                    ));
+                    return None;
+                }
+                let amt = if vt == Ty::Ondalik && amt.ty == Ty::Tam {
+                    Self::widen(amt)
+                } else {
+                    amt
+                };
+                let lhs = TExpr {
+                    kind: TExprKind::Var(id),
+                    ty: vt.clone(),
+                    span: s.span,
+                };
+                let op = if *subtract { TBin::Sub } else { TBin::Add };
+                let sum = TExpr {
+                    kind: TExprKind::Bin(op, Box::new(lhs), Box::new(amt)),
+                    ty: vt,
+                    span: s.span,
+                };
+                Some(TStmt {
+                    kind: TStmtKind::Update(id, sum),
+                    span: s.span,
+                })
+            }
+            StmtKind::ListPush { target, item } => {
+                let it = self.expr(item);
+                let id = self.resolve_word_ref(target, &[Some(Case::Dative)], "ekle", true)?;
+                if self.vars[id.0 as usize].ty == Ty::Json {
+                    if !matches!(
+                        it.ty,
+                        Ty::Tam | Ty::Ondalik | Ty::Mantik | Ty::Metin | Ty::Json | Ty::Hata
+                    ) {
+                        self.diags.push(terr(
+                            "K0355",
+                            item.span,
+                            format!("JSON dizisine {} eklenemez.", it.ty.ad()),
+                        ));
+                    }
+                    return Some(TStmt {
+                        kind: TStmtKind::JsonPush {
+                            target: id,
+                            item: it,
+                        },
+                        span: s.span,
+                    });
+                }
+                self.require_list(id, s.span, "ekle")?;
+                self.unify_list_elem(id, &it.ty, item.span);
+                Some(TStmt {
+                    kind: TStmtKind::ListPush {
+                        target: id,
+                        item: it,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::ListRemoveVal { target, item } => {
+                let it = self.expr(item);
+                let id = self.resolve_word_ref(target, &[Some(Case::Ablative)], "çıkar", true)?;
+                match self.vars[id.0 as usize].ty.clone() {
+                    Ty::Liste(_) => {
+                        self.unify_list_elem(id, &it.ty, item.span);
+                        Some(TStmt {
+                            kind: TStmtKind::ListRemoveVal {
+                                target: id,
+                                item: it,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Sozluk(_, _) => {
+                        self.unify_dict_key(id, &it.ty, item.span);
+                        Some(TStmt {
+                            kind: TStmtKind::DictRemove {
+                                target: id,
+                                key: it,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Json => {
+                        if it.ty != Ty::Metin && it.ty != Ty::Hata {
+                            self.diags.push(terr(
+                                "K0355",
+                                item.span,
+                                format!("JSON nesnesinden alan çıkarmak için metin anahtar vermelisin ama burada {} var.", it.ty.ad()),
+                            ));
+                        }
+                        Some(TStmt {
+                            kind: TStmtKind::JsonRemove {
+                                target: id,
+                                key: it,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Hata => None,
+                    diger => {
+                        self.diags.push(terr(
+                            "K0326",
+                            s.span,
+                            format!(
+                                "`{}` bir liste veya sözlük değil ({}); `çıkar` diyemem.",
+                                self.vars[id.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+            StmtKind::ListRemoveAt { target, index } => {
+                let idx = self.expr(index);
+                let id = self.resolve_word_ref(target, &[Some(Case::Genitive)], "çıkar", true)?;
+                self.require_list(id, s.span, "çıkar")?;
+                if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0329",
+                        index.span,
+                        format!(
+                            "Liste sırası tam sayı olmalı ama burada {} var.",
+                            idx.ty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::ListRemoveAt {
+                        target: id,
+                        index: idx,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::ListSetAt {
+                target,
+                index,
+                value,
+            } => {
+                let idx = self.expr(index);
+                let val = self.expr(value);
+                let id =
+                    self.resolve_word_ref(target, &[Some(Case::Genitive)], "elemanı olsun", true)?;
+                self.require_list(id, s.span, "elemanı")?;
+                if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0329",
+                        index.span,
+                        format!(
+                            "Liste sırası tam sayı olmalı ama burada {} var.",
+                            idx.ty.ad()
+                        ),
+                    ));
+                }
+                self.unify_list_elem(id, &val.ty, value.span);
+                Some(TStmt {
+                    kind: TStmtKind::ListSetAt {
+                        target: id,
+                        index: idx,
+                        value: val,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::IndexAssign {
+                target,
+                index,
+                value,
+            } => {
+                let idx = self.expr(index);
+                let val = self.expr(value);
+                let Some(b) = self.lookup(&target.key) else {
+                    self.undefined(target, true);
+                    return None;
+                };
+                let id = b.id;
+                match self.vars[id.0 as usize].ty.clone() {
+                    Ty::Liste(_) => {
+                        if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
+                            self.diags.push(terr(
+                                "K0329",
+                                index.span,
+                                format!(
+                                    "Liste sırası tam sayı olmalı ama burada {} var.",
+                                    idx.ty.ad()
+                                ),
+                            ));
+                        }
+                        self.unify_list_elem(id, &val.ty, value.span);
+                        Some(TStmt {
+                            kind: TStmtKind::ListSetAt {
+                                target: id,
+                                index: idx,
+                                value: val,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Sozluk(_, _) => {
+                        self.unify_dict_key(id, &idx.ty, index.span);
+                        self.unify_dict_val(id, &val.ty, value.span);
+                        Some(TStmt {
+                            kind: TStmtKind::DictSet {
+                                target: id,
+                                key: idx,
+                                value: val,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Json => {
+                        if idx.ty != Ty::Metin && idx.ty != Ty::Hata {
+                            self.diags.push(terr(
+                                "K0355",
+                                index.span,
+                                format!(
+                                    "JSON alan adı metin olmalı ama burada {} var.",
+                                    idx.ty.ad()
+                                ),
+                            ));
+                        }
+                        if !matches!(
+                            val.ty,
+                            Ty::Tam | Ty::Ondalik | Ty::Mantik | Ty::Metin | Ty::Json | Ty::Hata
+                        ) {
+                            self.diags.push(terr(
+                                "K0355",
+                                value.span,
+                                format!("JSON alanına {} atanamaz.", val.ty.ad()),
+                            ));
+                        }
+                        Some(TStmt {
+                            kind: TStmtKind::JsonSetField {
+                                target: id,
+                                key: idx,
+                                value: val,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    Ty::Hata => None,
+                    diger => {
+                        self.diags.push(terr(
+                            "K0326",
+                            s.span,
+                            format!(
+                                "`{}` bir liste veya sözlük değil ({}); `[]` ile atama yapamam.",
+                                self.vars[id.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+            StmtKind::ListSort { target, descending } => {
+                let id =
+                    self.resolve_word_ref(target, &[Some(Case::Accusative)], "sırala", true)?;
+                let ic = self.require_list(id, s.span, "sırala")?;
+                if matches!(ic, Ty::Liste(_)) {
+                    self.diags.push(terr(
+                        "K0330",
+                        s.span,
+                        "İç içe listeler doğrudan sıralanamaz.",
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::ListSort {
+                        target: id,
+                        descending: *descending,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::ListClear { target } => {
+                let id =
+                    self.resolve_word_ref(target, &[Some(Case::Accusative)], "boşalt", true)?;
+                self.require_list(id, s.span, "boşalt")?;
+                Some(TStmt {
+                    kind: TStmtKind::ListClear { target: id },
+                    span: s.span,
+                })
+            }
+            StmtKind::ForEach {
+                container,
+                var,
+                val_var,
+                body,
+            } => {
+                let cid =
+                    self.resolve_word_ref(container, &[Some(Case::Genitive)], "her birini", false)?;
+                match (self.vars[cid.0 as usize].ty.clone(), val_var) {
+                    (Ty::Liste(elem_ty), None) => {
+                        if *elem_ty == Ty::Bilinmeyen {
+                            self.diags.push(terr(
+                                "K0325",
+                                s.span,
+                                format!(
+                                    "`{}` listesinin eleman türü henüz belli değil; dolaşmadan önce en az bir eleman eklemelisin.",
+                                    self.vars[cid.0 as usize].name
+                                ),
+                            ));
+                            return None;
+                        }
+                        if let Some(b) = self.lookup(&var.key) {
+                            let line = self.line_of(b.def_span);
+                            self.diags.push(err(
+                                "K0303",
+                                var.span,
+                                format!(
+                                    "`{}` zaten var ({line}. satırda tanımlamıştın). Döngü değişkeni olarak başka bir ad seç.",
+                                    self.vars[b.id.0 as usize].name
+                                ),
+                            ));
+                            return None;
+                        }
+                        let vid = VarId(self.vars.len() as u32);
+                        self.vars.push(VarInfo {
+                            name: var.text.clone(),
+                            ty: *elem_ty,
+                            readonly: true,
+                        });
+                        self.scopes.push(HashMap::new());
+                        self.scopes.last_mut().unwrap().insert(
+                            var.key.clone(),
+                            Binding {
+                                id: vid,
+                                def_span: var.span,
+                            },
+                        );
+                        self.loop_depth += 1;
+                        let tbody = self.block_stmts(body, false);
+                        self.loop_depth -= 1;
+                        let popped = self.scopes.pop().unwrap();
+                        for (k, b) in popped {
+                            self.dead
+                                .insert(k, (self.vars[b.id.0 as usize].name.clone(), b.def_span));
+                        }
+                        Some(TStmt {
+                            kind: TStmtKind::ForEach {
+                                container: cid,
+                                var: vid,
+                                body: tbody,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    (Ty::Sozluk(k_ty, v_ty), Some(vv)) => {
+                        if *k_ty == Ty::Bilinmeyen || *v_ty == Ty::Bilinmeyen {
+                            self.diags.push(terr(
+                                "K0325",
+                                s.span,
+                                format!(
+                                    "`{}` sözlüğünün türleri henüz belli değil; dolaşmadan önce en az bir kayıt eklemelisin.",
+                                    self.vars[cid.0 as usize].name
+                                ),
+                            ));
+                            return None;
+                        }
+                        if var.key == vv.key {
+                            self.diags.push(err(
+                                "K0303",
+                                vv.span,
+                                "Anahtar ve değer değişkenleri aynı ada sahip olamaz.",
+                            ));
+                            return None;
+                        }
+                        for dvar in [var, vv] {
+                            if let Some(b) = self.lookup(&dvar.key) {
+                                let line = self.line_of(b.def_span);
+                                self.diags.push(err(
+                                    "K0303",
+                                    dvar.span,
+                                    format!(
+                                        "`{}` zaten var ({line}. satırda tanımlamıştın).",
+                                        self.vars[b.id.0 as usize].name
+                                    ),
+                                ));
+                                return None;
+                            }
+                        }
+                        let kid = VarId(self.vars.len() as u32);
+                        self.vars.push(VarInfo {
+                            name: var.text.clone(),
+                            ty: *k_ty,
+                            readonly: true,
+                        });
+                        let vid = VarId(self.vars.len() as u32);
+                        self.vars.push(VarInfo {
+                            name: vv.text.clone(),
+                            ty: *v_ty,
+                            readonly: true,
+                        });
+                        self.scopes.push(HashMap::new());
+                        let sc = self.scopes.last_mut().unwrap();
+                        sc.insert(
+                            var.key.clone(),
+                            Binding {
+                                id: kid,
+                                def_span: var.span,
+                            },
+                        );
+                        sc.insert(
+                            vv.key.clone(),
+                            Binding {
+                                id: vid,
+                                def_span: vv.span,
+                            },
+                        );
+                        self.loop_depth += 1;
+                        let tbody = self.block_stmts(body, false);
+                        self.loop_depth -= 1;
+                        let popped = self.scopes.pop().unwrap();
+                        for (k, b) in popped {
+                            self.dead
+                                .insert(k, (self.vars[b.id.0 as usize].name.clone(), b.def_span));
+                        }
+                        Some(TStmt {
+                            kind: TStmtKind::DictForEach {
+                                container: cid,
+                                key_var: kid,
+                                val_var: vid,
+                                body: tbody,
+                            },
+                            span: s.span,
+                        })
+                    }
+                    (Ty::Liste(_), Some(_)) => {
+                        self.diags.push(terr("K0326", s.span, "Liste dolaşımında tek değişken yazılır: `her birini x olarak aklında tut:`."));
+                        None
+                    }
+                    (Ty::Sozluk(_, _), None) => {
+                        self.diags.push(terr("K0326", s.span, "Sözlük dolaşımında iki değişken yazılır: `her birini anahtar ve değer olarak aklında tut:`."));
+                        None
+                    }
+                    (Ty::Hata, _) => None,
+                    (diger, _) => {
+                        self.diags.push(terr(
+                            "K0326",
+                            s.span,
+                            format!(
+                                "`{}` bir liste veya sözlük değil ({}); dolaşılamaz.",
+                                self.vars[cid.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+            StmtKind::If { arms, otherwise } => {
+                let mut t_arms = Vec::new();
+                for arm in arms {
+                    let c = self.expr(&arm.cond);
+                    if c.ty != Ty::Mantik && c.ty != Ty::Hata {
+                        self.diags.push(terr(
+                            "K0311",
+                            arm.cond.span,
+                            format!(
+                                "Koşul doğru ya da yanlış olmalı ama burada {} var.",
+                                c.ty.ad()
+                            ),
+                        ));
+                    }
+                    let body = self.block_stmts(&arm.body, true);
+                    t_arms.push((c, body));
+                }
+                let otherwise = otherwise.as_ref().map(|b| self.block_stmts(b, true));
+                Some(TStmt {
+                    kind: TStmtKind::If {
+                        arms: t_arms,
+                        otherwise,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::RepeatCount { count, body } => {
+                let c = self.expr(count);
+                if c.ty != Ty::Tam && c.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0320",
+                        count.span,
+                        format!(
+                            "Tekrar sayısı bir tam sayı olmalı ama burada {} var.",
+                            c.ty.ad()
+                        ),
+                    ));
+                }
+                self.loop_depth += 1;
+                let tbody = self.block_stmts(body, true);
+                self.loop_depth -= 1;
+                Some(TStmt {
+                    kind: TStmtKind::RepeatCount {
+                        count: c,
+                        body: tbody,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::RepeatWhile { cond, body } => {
+                let c = self.expr(cond);
+                if c.ty != Ty::Mantik && c.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0311",
+                        cond.span,
+                        format!(
+                            "Koşul doğru ya da yanlış olmalı ama burada {} var.",
+                            c.ty.ad()
+                        ),
+                    ));
+                }
+                self.loop_depth += 1;
+                let tbody = self.block_stmts(body, true);
+                self.loop_depth -= 1;
+                Some(TStmt {
+                    kind: TStmtKind::RepeatWhile {
+                        cond: c,
+                        body: tbody,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::Break => {
+                if self.loop_depth == 0 {
+                    self.diags.push(err(
+                        "K0321",
+                        s.span,
+                        "`döngüden çık.` yalnızca bir tekrar (`kere`, `olduğu sürece`, `her birini`) bloğunun içinde kullanılabilir.",
+                    ));
+                    return None;
+                }
+                Some(TStmt {
+                    kind: TStmtKind::Break,
+                    span: s.span,
+                })
+            }
+            StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    self.diags.push(err(
+                        "K0321",
+                        s.span,
+                        "`sonrakine geç.` yalnızca bir tekrar (`kere`, `olduğu sürece`, `her birini`) bloğunun içinde kullanılabilir.",
+                    ));
+                    return None;
+                }
+                Some(TStmt {
+                    kind: TStmtKind::Continue,
+                    span: s.span,
+                })
+            }
+            StmtKind::Ask {
+                prompt,
+                target,
+                kind,
+            } => {
+                let pr = self.expr(prompt);
+                if pr.ty != Ty::Metin && pr.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0332",
+                        prompt.span,
+                        format!(
+                            "`diye sor` öncesindeki soru bir metin olmalı ama burada {} var.",
+                            pr.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Cevabı yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let ty = match kind {
+                    AskKind::Metin => Ty::Metin,
+                    AskKind::Tam => Ty::Tam,
+                    AskKind::Ondalik => Ty::Ondalik,
+                    AskKind::Mantik => Ty::Mantik,
+                };
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::Ask {
+                        prompt: pr,
+                        target: id,
+                        var_name: target.text.clone(),
+                        kind: *kind,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::FuncDef { name, .. } => {
+                self.diags.push(err(
+                    "K0341",
+                    name.span,
+                    "İş tanımları yalnızca programın en dış düzeyinde yapılabilir.",
+                ));
+                None
+            }
+            StmtKind::Return(opt_e) => {
+                if self.in_func_idx.is_none() {
+                    self.diags.push(err(
+                        "K0346",
+                        s.span,
+                        "`geri ver` / `işten çık` yalnızca bir iş tanımının içinde kullanılabilir.",
+                    ));
+                    return None;
+                }
+                match opt_e {
+                    None => {
+                        if let Some(ref rt) = self.cur_ret {
+                            self.diags.push(terr(
+                                "K0343",
+                                s.span,
+                                format!(
+                                    "Bu iş {} geri veriyor; başka bir yoldan boş dönemez.",
+                                    rt.ad()
+                                ),
+                            ));
+                        }
+                        self.seen_void_ret = true;
+                        Some(TStmt {
+                            kind: TStmtKind::Return(None),
+                            span: s.span,
+                        })
+                    }
+                    Some(e) => {
+                        let te = self.expr(e);
+                        if te.ty == Ty::Hata {
+                            return None;
+                        }
+                        if self.seen_void_ret {
+                            self.diags.push(terr(
+                                "K0343",
+                                s.span,
+                                "Bu işin bir yolu boş dönüyor (`işten çık.`), buradan değer döndüremezsin.",
+                            ));
+                        }
+                        match &self.cur_ret {
+                            None => {
+                                self.cur_ret = Some(te.ty.clone());
+                                if let Some(idx) = self.in_func_idx {
+                                    self.reg.states[idx] = InstState::Checking(Some(te.ty.clone()));
+                                }
+                            }
+                            Some(prev) if *prev != te.ty => {
+                                self.diags.push(terr(
+                                    "K0343",
+                                    e.span,
+                                    format!(
+                                        "Bu iş daha önce {} geri veriyordu; buradan {} döndüremezsin.",
+                                        prev.ad(),
+                                        te.ty.ad()
+                                    ),
+                                ));
+                            }
+                            _ => {}
+                        }
+                        Some(TStmt {
+                            kind: TStmtKind::Return(Some(te)),
+                            span: s.span,
+                        })
+                    }
+                }
+            }
+            StmtKind::FuncCall {
+                module,
+                name,
+                args,
+                result_into,
+            } => {
+                let mut t_args = Vec::with_capacity(args.len());
+                let mut arg_tys = Vec::with_capacity(args.len());
+                for a in args {
+                    let ta = self.expr(a);
+                    if ta.ty == Ty::Hata {
+                        return None;
+                    }
+                    arg_tys.push(ta.ty.clone());
+                    t_args.push(ta);
+                }
+                let global_key = if let Some(m_id) = module {
+                    let ms = &self.reg.mod_scopes[self.cur_mod];
+                    let Some(&target_idx) = ms.imported.get(&m_id.key) else {
+                        self.diags.push(err(
+                            "K0361",
+                            m_id.span,
+                            format!("`{}` kütüphanesi bu dosyada kullanılmamış.", m_id.text),
+                        ));
+                        return None;
+                    };
+                    let target_ms = &self.reg.mod_scopes[target_idx];
+                    if let Some(gk) = target_ms.exported_funcs.get(&name.key) {
+                        gk.clone()
+                    } else if target_ms.local_funcs.contains_key(&name.key) {
+                        self.diags.push(err(
+                            "K0365",
+                            name.span,
+                            format!(
+                                "`{}` kütüphanesindeki `{}` işi dışarıya açılmamış.",
+                                m_id.text, name.text
+                            ),
+                        ));
+                        return None;
+                    } else {
+                        self.diags.push(err(
+                            "K0344",
+                            name.span,
+                            format!(
+                                "`{}` kütüphanesinde `{}` diye bir iş bulamadım.",
+                                m_id.text, name.text
+                            ),
+                        ));
+                        return None;
+                    }
+                } else {
+                    let Some(gk) = self.reg.mod_scopes[self.cur_mod]
+                        .local_funcs
+                        .get(&name.key)
+                        .cloned()
+                    else {
+                        self.diags.push(err(
+                            "K0344",
+                            name.span,
+                            format!("`{}` diye bir iş bulamadım.", name.text),
+                        ));
+                        return None;
+                    };
+                    gk
+                };
+                let Some(def) = self.reg.defs.get(&global_key).cloned() else {
+                    self.diags.push(err(
+                        "K0344",
+                        name.span,
+                        format!("`{}` diye bir iş bulamadım.", name.text),
+                    ));
+                    return None;
+                };
+                if def.params.len() != arg_tys.len() {
+                    let p_names: Vec<&str> = def.params.iter().map(|p| p.text.as_str()).collect();
+                    self.diags.push(err(
+                        "K0345",
+                        s.span,
+                        format!(
+                            "`{}` işine {} değer verdin ama bu iş {} değer alıyor ({}).",
+                            def.name.text,
+                            arg_tys.len(),
+                            def.params.len(),
+                            p_names.join(", ")
+                        ),
+                    ));
+                    return None;
+                }
+                let (func_idx, ret_ty) = self.instantiate_func(&def, &arg_tys, s.span)?;
+                let res_var = if let Some(res_id) = result_into {
+                    let Some(rty) = ret_ty else {
+                        self.diags.push(terr(
+                            "K0342",
+                            res_id.span,
+                            format!(
+                                "`{}` işi bir değer geri vermiyor; sonucunu `{}` olarak tutamazsın.",
+                                def.name.text, res_id.text
+                            ),
+                        ));
+                        return None;
+                    };
+                    if let Some(b) = self.lookup(&res_id.key) {
+                        let line = self.line_of(b.def_span);
+                        let shown = self.vars[b.id.0 as usize].name.clone();
+                        self.diags.push(err(
+                            "K0303",
+                            res_id.span,
+                            format!(
+                                "`{shown}` zaten var ({line}. satırda tanımlamıştın). Sonucu yeni bir değişkende tut."
+                            ),
+                        ));
+                        return None;
+                    }
+                    let id = VarId(self.vars.len() as u32);
+                    self.vars.push(VarInfo {
+                        name: res_id.text.clone(),
+                        ty: rty,
+                        readonly: false,
+                    });
+                    self.scopes.last_mut().unwrap().insert(
+                        res_id.key.clone(),
+                        Binding {
+                            id,
+                            def_span: res_id.span,
+                        },
+                    );
+                    self.dead.remove(&res_id.key);
+                    Some(id)
+                } else {
+                    None
+                };
+                Some(TStmt {
+                    kind: TStmtKind::FuncCall {
+                        func_idx: func_idx as u32,
+                        args: t_args,
+                        result_into: res_var,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::Try {
+                try_body,
+                err_var,
+                catch_body,
+            } => {
+                let tbody = self.block_stmts(try_body, true);
+                if let Some(b) = self.lookup(&err_var.key) {
+                    let line = self.line_of(b.def_span);
+                    self.diags.push(err(
+                        "K0303",
+                        err_var.span,
+                        format!(
+                            "`{}` zaten var ({line}. satırda tanımlamıştın). Hata değişkeni için başka bir ad seç.",
+                            self.vars[b.id.0 as usize].name
+                        ),
+                    ));
+                    return None;
+                }
+                let eid = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: err_var.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: true,
+                });
+                self.scopes.push(HashMap::new());
+                self.scopes.last_mut().unwrap().insert(
+                    err_var.key.clone(),
+                    Binding {
+                        id: eid,
+                        def_span: err_var.span,
+                    },
+                );
+                let cbody = self.block_stmts(catch_body, false);
+                let popped = self.scopes.pop().unwrap();
+                for (k, b) in popped {
+                    self.dead
+                        .insert(k, (self.vars[b.id.0 as usize].name.clone(), b.def_span));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::Try {
+                        try_body: tbody,
+                        err_var: eid,
+                        catch_body: cbody,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::FileRead { path, target } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        path.span,
+                        format!("Dosya yolu bir metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Dosya içeriğini yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::FileRead {
+                        path: p,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::FileWrite {
+                content,
+                path,
+                append,
+            } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        path.span,
+                        format!("Dosya yolu bir metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                let id = self.resolve_word_ref(
+                    content,
+                    &[Some(Case::Accusative), None],
+                    if *append { "ekle" } else { "yaz" },
+                    true,
+                )?;
+                let cty = &self.vars[id.0 as usize].ty;
+                if *cty != Ty::Metin && *cty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0352",
+                        s.span,
+                        format!(
+                            "Dosyaya yazılacak değişken bir metin olmalı ama `{}` türü {}.",
+                            self.vars[id.0 as usize].name,
+                            cty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::FileWrite {
+                        content: id,
+                        path: p,
+                        append: *append,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::PathDelete { path, is_dir } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        path.span,
+                        format!("Yol bir metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::PathDelete {
+                        path: p,
+                        is_dir: *is_dir,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::FileCopy { src, dst } => {
+                let s_ex = self.expr(src);
+                let d_ex = self.expr(dst);
+                if s_ex.ty != Ty::Metin && s_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        src.span,
+                        format!(
+                            "Kaynak dosya yolu bir metin olmalı ama burada {} var.",
+                            s_ex.ty.ad()
+                        ),
+                    ));
+                }
+                if d_ex.ty != Ty::Metin && d_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        dst.span,
+                        format!(
+                            "Hedef dosya yolu bir metin olmalı ama burada {} var.",
+                            d_ex.ty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::FileCopy {
+                        src: s_ex,
+                        dst: d_ex,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::FileRename { old, new } => {
+                let o_ex = self.expr(old);
+                let n_ex = self.expr(new);
+                if o_ex.ty != Ty::Metin && o_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        old.span,
+                        format!("Eski yol bir metin olmalı ama burada {} var.", o_ex.ty.ad()),
+                    ));
+                }
+                if n_ex.ty != Ty::Metin && n_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        new.span,
+                        format!("Yeni yol bir metin olmalı ama burada {} var.", n_ex.ty.ad()),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::FileRename {
+                        old: o_ex,
+                        new: n_ex,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::DirCreate { path } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        path.span,
+                        format!("Klasör yolu bir metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::DirCreate { path: p },
+                    span: s.span,
+                })
+            }
+            StmtKind::DirList { path, target } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0351",
+                        path.span,
+                        format!("Klasör yolu bir metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Klasör listesini yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Liste(Box::new(Ty::Metin)),
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::DirList {
+                        path: p,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::TextTransform { target, kind } => {
+                let cases = match kind {
+                    TextTransformKind::Trim => vec![Some(Case::Genitive), None],
+                    TextTransformKind::Upper | TextTransformKind::Lower => {
+                        vec![Some(Case::Accusative), None]
+                    }
+                };
+                let id = self.resolve_word_ref(target, &cases, "metin işlemi", true)?;
+                let ty = &self.vars[id.0 as usize].ty;
+                if *ty != Ty::Metin && *ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        s.span,
+                        format!(
+                            "Bu metin işlemi yalnızca metin değişkenlerinde yapılır ama `{}` türü {}.",
+                            self.vars[id.0 as usize].name,
+                            ty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::TextTransform {
+                        target: id,
+                        kind: *kind,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::TextReplace { target, old, new } => {
+                let id = self.resolve_word_ref(target, &[None], "metin değiştirme", true)?;
+                let ty = &self.vars[id.0 as usize].ty;
+                if *ty != Ty::Metin && *ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        s.span,
+                        format!(
+                            "Metin değiştirme yalnızca metin değişkenlerinde yapılır ama `{}` türü {}.",
+                            self.vars[id.0 as usize].name,
+                            ty.ad()
+                        ),
+                    ));
+                }
+                let o = self.expr(old);
+                let n = self.expr(new);
+                if o.ty != Ty::Metin && o.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        old.span,
+                        format!("Aranan parça metin olmalı ama burada {} var.", o.ty.ad()),
+                    ));
+                }
+                if n.ty != Ty::Metin && n.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        new.span,
+                        format!("Yeni parça metin olmalı ama burada {} var.", n.ty.ad()),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::TextReplace {
+                        target: id,
+                        old: o,
+                        new: n,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::TextSplit {
+                target,
+                sep,
+                result,
+            } => {
+                let id = self.resolve_word_ref(
+                    target,
+                    &[Some(Case::Accusative), None],
+                    "metin bölme",
+                    false,
+                )?;
+                let ty = &self.vars[id.0 as usize].ty;
+                if *ty != Ty::Metin && *ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        s.span,
+                        format!(
+                            "Metin bölme yalnızca metin değişkenlerinde yapılır ama `{}` türü {}.",
+                            self.vars[id.0 as usize].name,
+                            ty.ad()
+                        ),
+                    ));
+                }
+                let sp_ex = self.expr(sep);
+                if sp_ex.ty != Ty::Metin && sp_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        sep.span,
+                        format!(
+                            "Bölme ayracı metin olmalı ama burada {} var.",
+                            sp_ex.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&result.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        result.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Bölünen parçaları yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let res_id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: result.text.clone(),
+                    ty: Ty::Liste(Box::new(Ty::Metin)),
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    result.key.clone(),
+                    Binding {
+                        id: res_id,
+                        def_span: result.span,
+                    },
+                );
+                self.dead.remove(&result.key);
+                Some(TStmt {
+                    kind: TStmtKind::TextSplit {
+                        target: id,
+                        sep: sp_ex,
+                        result: res_id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::NowTime { kind, target } => {
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Zaman bilgisini yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::NowTime {
+                        kind: *kind,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::TimeAdd {
+                target,
+                amount,
+                is_hours,
+                result,
+            } => {
+                let id = self.resolve_word_ref(
+                    target,
+                    &[Some(Case::Dative), None],
+                    "zaman ekleme",
+                    false,
+                )?;
+                let ty = &self.vars[id.0 as usize].ty;
+                if *ty != Ty::Metin && *ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0354",
+                        s.span,
+                        format!(
+                            "Tarih veya saat değeri metin olmalı ama `{}` türü {}.",
+                            self.vars[id.0 as usize].name,
+                            ty.ad()
+                        ),
+                    ));
+                }
+                let amt = self.expr(amount);
+                if amt.ty != Ty::Tam && amt.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0354",
+                        amount.span,
+                        format!(
+                            "Eklenecek gün/saat tam sayı olmalı ama burada {} var.",
+                            amt.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&result.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        result.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Sonucu yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let res_id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: result.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    result.key.clone(),
+                    Binding {
+                        id: res_id,
+                        def_span: result.span,
+                    },
+                );
+                self.dead.remove(&result.key);
+                Some(TStmt {
+                    kind: TStmtKind::TimeAdd {
+                        target: id,
+                        amount: amt,
+                        is_hours: *is_hours,
+                        result: res_id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::DateDiff { t1, t2, result } => {
+                let e1 = self.expr(t1);
+                let e2 = self.expr(t2);
+                if e1.ty != Ty::Metin && e1.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0354",
+                        t1.span,
+                        format!("Tarih metin olmalı ama burada {} var.", e1.ty.ad()),
+                    ));
+                }
+                if e2.ty != Ty::Metin && e2.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0354",
+                        t2.span,
+                        format!("Tarih metin olmalı ama burada {} var.", e2.ty.ad()),
+                    ));
+                }
+                if let Some(b) = self.lookup(&result.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        result.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Farkı yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let res_id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: result.text.clone(),
+                    ty: Ty::Tam,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    result.key.clone(),
+                    Binding {
+                        id: res_id,
+                        def_span: result.span,
+                    },
+                );
+                self.dead.remove(&result.key);
+                Some(TStmt {
+                    kind: TStmtKind::DateDiff {
+                        t1: e1,
+                        t2: e2,
+                        result: res_id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::JsonParse { text, target } => {
+                let tx = self.expr(text);
+                if tx.ty != Ty::Metin && tx.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0355",
+                        text.span,
+                        format!(
+                            "JSON olarak çözülecek değer metin olmalı ama burada {} var.",
+                            tx.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). JSON verisini yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Json,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::JsonParse {
+                        text: tx,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::JsonStringify { json, target } => {
+                let jid = self.resolve_word_ref(
+                    json,
+                    &[Some(Case::Accusative), None],
+                    "metne çevir",
+                    false,
+                )?;
+                if self.vars[jid.0 as usize].ty != Ty::Json
+                    && self.vars[jid.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0355",
+                        s.span,
+                        format!(
+                            "`{}` bir JSON değil ({}); `metne çevir` yalnızca JSON için kullanılır.",
+                            self.vars[jid.0 as usize].name,
+                            self.vars[jid.0 as usize].ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Metni yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::JsonStringify {
+                        json: jid,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpRequest {
+                method,
+                url,
+                body,
+                is_json,
+                target,
+            } => {
+                let u = self.expr(url);
+                if u.ty != Ty::Metin && u.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0356",
+                        url.span,
+                        format!("HTTP adresi metin olmalı ama burada {} var.", u.ty.ad()),
+                    ));
+                }
+                let b = body.as_ref().map(|e| self.expr(e));
+                if let Some(ref bx) = b
+                    && bx.ty != Ty::Metin
+                    && bx.ty != Ty::Json
+                    && bx.ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0356",
+                        s.span,
+                        format!(
+                            "HTTP istek gövdesi metin veya JSON olmalı ama burada {} var.",
+                            bx.ty.ad()
+                        ),
+                    ));
+                }
+                let body_is_json = *is_json || b.as_ref().is_some_and(|x| x.ty == Ty::Json);
+                if let Some(b_ex) = self.lookup(&target.key) {
+                    let line = self.line_of(b_ex.def_span);
+                    let shown = self.vars[b_ex.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Yanıtı yeni bir değişkende tut."
+                        ),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::HttpResp,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::HttpRequest {
+                        method: method.clone(),
+                        url: u,
+                        body: b,
+                        is_json: body_is_json,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpRespField {
+                resp,
+                is_status,
+                target,
+            } => {
+                let rid = self.resolve_word_ref(
+                    resp,
+                    &[Some(Case::Genitive), None],
+                    "HTTP yanıtı",
+                    false,
+                )?;
+                if self.vars[rid.0 as usize].ty != Ty::HttpResp
+                    && self.vars[rid.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0356",
+                        s.span,
+                        format!(
+                            "`{}` bir HTTP yanıtı değil ({}).",
+                            self.vars[rid.0 as usize].name,
+                            self.vars[rid.0 as usize].ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: if *is_status { Ty::Tam } else { Ty::Metin },
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::HttpRespField {
+                        resp: rid,
+                        is_status: *is_status,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpServerNew => Some(TStmt {
+                kind: TStmtKind::HttpServerNew,
+                span: s.span,
+            }),
+            StmtKind::HttpRoute { method, path, body } => {
+                let idx = self.reg.funcs.len();
+                self.reg.states.push(InstState::Done(None));
+                self.reg.funcs.push(None);
+                let mut sub = Checker {
+                    sm: self.sm,
+                    reg: self.reg,
+                    cur_mod: self.cur_mod,
+                    vars: vec![VarInfo {
+                        name: "__istek".to_string(),
+                        ty: Ty::Tam,
+                        readonly: true,
+                    }],
+                    scopes: vec![HashMap::new()],
+                    dead: HashMap::new(),
+                    loop_depth: 0,
+                    in_func_idx: Some(idx),
+                    in_http_route: true,
+                    cur_ret: None,
+                    seen_void_ret: false,
+                    diags: Vec::new(),
+                };
+                let tbody = sub.block_stmts(body, false);
+                self.diags.extend(sub.diags);
+                self.reg.funcs[idx] = Some(TFunc {
+                    symbol_name: format!("__kadir_rota_{idx}"),
+                    param_count: 1,
+                    vars: sub.vars,
+                    ret: None,
+                    body: tbody,
+                });
+                Some(TStmt {
+                    kind: TStmtKind::HttpRoute {
+                        method: method.clone(),
+                        path: path.clone(),
+                        handler_func_idx: idx as u32,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpReply { status, body } => {
+                if !self.in_http_route {
+                    self.diags.push(err(
+                        "K0357",
+                        s.span,
+                        "`yanıtını gönder.` yalnızca bir web sunucusu rotası içinde kullanılabilir.",
+                    ));
+                }
+                let st = status.as_ref().map(|e| self.expr(e));
+                if let Some(ref sx) = st
+                    && sx.ty != Ty::Tam
+                    && sx.ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0357",
+                        s.span,
+                        format!(
+                            "HTTP durum kodu tam sayı olmalı ama burada {} var.",
+                            sx.ty.ad()
+                        ),
+                    ));
+                }
+                let bx = self.expr(body);
+                if bx.ty != Ty::Metin && bx.ty != Ty::Json && bx.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0357",
+                        body.span,
+                        format!(
+                            "HTTP yanıtı metin veya JSON olmalı ama burada {} var.",
+                            bx.ty.ad()
+                        ),
+                    ));
+                }
+                let is_json = bx.ty == Ty::Json;
+                Some(TStmt {
+                    kind: TStmtKind::HttpReply {
+                        status: st,
+                        body: bx,
+                        is_json,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpServe { port, port_out } => {
+                let p = self.expr(port);
+                if p.ty != Ty::Tam && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0357",
+                        port.span,
+                        format!(
+                            "Kapı numarası tam sayı olmalı ama burada {} var.",
+                            p.ty.ad()
+                        ),
+                    ));
+                }
+                let pout = if let Some(po) = port_out {
+                    if let Some(b) = self.lookup(&po.key) {
+                        let line = self.line_of(b.def_span);
+                        let shown = self.vars[b.id.0 as usize].name.clone();
+                        self.diags.push(err(
+                            "K0303",
+                            po.span,
+                            format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                        ));
+                        return None;
+                    }
+                    let id = VarId(self.vars.len() as u32);
+                    self.vars.push(VarInfo {
+                        name: po.text.clone(),
+                        ty: Ty::Tam,
+                        readonly: false,
+                    });
+                    self.scopes.last_mut().expect("kapsam").insert(
+                        po.key.clone(),
+                        Binding {
+                            id,
+                            def_span: po.span,
+                        },
+                    );
+                    self.dead.remove(&po.key);
+                    Some(id)
+                } else {
+                    None
+                };
+                Some(TStmt {
+                    kind: TStmtKind::HttpServe {
+                        port: p,
+                        port_out: pout,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::HttpServerStop => Some(TStmt {
+                kind: TStmtKind::HttpServerStop,
+                span: s.span,
+            }),
+            StmtKind::WsConnect { url, target } => {
+                let u = self.expr(url);
+                if u.ty != Ty::Metin && u.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0358",
+                        url.span,
+                        format!(
+                            "WebSocket adresi metin olmalı ama burada {} var.",
+                            u.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::WsConn,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::WsConnect { url: u, target: id },
+                    span: s.span,
+                })
+            }
+            StmtKind::WsSend { conn, msg } => {
+                let cid = self.resolve_word_ref(conn, &[None], "WebSocket gönder", false)?;
+                if self.vars[cid.0 as usize].ty != Ty::WsConn
+                    && self.vars[cid.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0358",
+                        s.span,
+                        format!(
+                            "`{}` bir WebSocket bağlantısı değil.",
+                            self.vars[cid.0 as usize].name
+                        ),
+                    ));
+                }
+                let m = self.expr(msg);
+                if m.ty != Ty::Metin && m.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0358",
+                        msg.span,
+                        format!(
+                            "WebSocket mesajı metin olmalı ama burada {} var.",
+                            m.ty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::WsSend { conn: cid, msg: m },
+                    span: s.span,
+                })
+            }
+            StmtKind::WsRecv { conn, target } => {
+                let cid = self.resolve_word_ref(conn, &[None], "WebSocket al", false)?;
+                if self.vars[cid.0 as usize].ty != Ty::WsConn
+                    && self.vars[cid.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0358",
+                        s.span,
+                        format!(
+                            "`{}` bir WebSocket bağlantısı değil.",
+                            self.vars[cid.0 as usize].name
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Metin,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::WsRecv {
+                        conn: cid,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::WsClose { conn } => {
+                let cid = self.resolve_word_ref(conn, &[None], "WebSocket kapat", false)?;
+                if self.vars[cid.0 as usize].ty != Ty::WsConn
+                    && self.vars[cid.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0358",
+                        s.span,
+                        format!(
+                            "`{}` bir WebSocket bağlantısı değil.",
+                            self.vars[cid.0 as usize].name
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::WsClose { conn: cid },
+                    span: s.span,
+                })
+            }
+            StmtKind::DbConnect { path, target } => {
+                let p = self.expr(path);
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0359",
+                        path.span,
+                        format!("Veritabanı yolu metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::DbConn,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::DbConnect {
+                        path: p,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::DbExec { db, sql, params } => {
+                let did = self.resolve_word_ref(db, &[None], "veritabanı", false)?;
+                if self.vars[did.0 as usize].ty != Ty::DbConn
+                    && self.vars[did.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "`{}` bir veritabanı bağlantısı değil.",
+                            self.vars[did.0 as usize].name
+                        ),
+                    ));
+                }
+                let sq = self.expr(sql);
+                if sq.ty != Ty::Metin && sq.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0359",
+                        sql.span,
+                        format!("SQL komutu metin olmalı ama burada {} var.", sq.ty.ad()),
+                    ));
+                }
+                let pr = params.as_ref().map(|e| self.expr(e));
+                if let Some(ref px) = pr
+                    && !matches!(px.ty, Ty::Liste(_) | Ty::Hata)
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "SQL parametreleri liste olmalı ama burada {} var.",
+                            px.ty.ad()
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::DbExec {
+                        db: did,
+                        sql: sq,
+                        params: pr,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::DbQuery {
+                db,
+                sql,
+                params,
+                target,
+            } => {
+                let did = self.resolve_word_ref(db, &[None], "veritabanı", false)?;
+                if self.vars[did.0 as usize].ty != Ty::DbConn
+                    && self.vars[did.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "`{}` bir veritabanı bağlantısı değil.",
+                            self.vars[did.0 as usize].name
+                        ),
+                    ));
+                }
+                let sq = self.expr(sql);
+                if sq.ty != Ty::Metin && sq.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0359",
+                        sql.span,
+                        format!("SQL sorgusu metin olmalı ama burada {} var.", sq.ty.ad()),
+                    ));
+                }
+                let pr = params.as_ref().map(|e| self.expr(e));
+                if let Some(ref px) = pr
+                    && !matches!(px.ty, Ty::Liste(_) | Ty::Hata)
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "SQL parametreleri liste olmalı ama burada {} var.",
+                            px.ty.ad()
+                        ),
+                    ));
+                }
+                if let Some(b) = self.lookup(&target.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        target.span,
+                        format!("`{shown}` zaten var ({line}. satırda tanımlamıştın)."),
+                    ));
+                    return None;
+                }
+                let id = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: target.text.clone(),
+                    ty: Ty::Json,
+                    readonly: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    target.key.clone(),
+                    Binding {
+                        id,
+                        def_span: target.span,
+                    },
+                );
+                self.dead.remove(&target.key);
+                Some(TStmt {
+                    kind: TStmtKind::DbQuery {
+                        db: did,
+                        sql: sq,
+                        params: pr,
+                        target: id,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::DbTx { db, op } => {
+                let did = self.resolve_word_ref(db, &[None], "veritabanı", false)?;
+                if self.vars[did.0 as usize].ty != Ty::DbConn
+                    && self.vars[did.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "`{}` bir veritabanı bağlantısı değil.",
+                            self.vars[did.0 as usize].name
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::DbTx { db: did, op: *op },
+                    span: s.span,
+                })
+            }
+            StmtKind::DbClose { db } => {
+                let did = self.resolve_word_ref(db, &[None], "veritabanı", false)?;
+                if self.vars[did.0 as usize].ty != Ty::DbConn
+                    && self.vars[did.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0359",
+                        s.span,
+                        format!(
+                            "`{}` bir veritabanı bağlantısı değil.",
+                            self.vars[did.0 as usize].name
+                        ),
+                    ));
+                }
+                Some(TStmt {
+                    kind: TStmtKind::DbClose { db: did },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiApp { name, body } => {
+                let n = name.as_ref().map(|e| self.expr(e));
+                let b = self.block_stmts(body, false);
+                Some(TStmt {
+                    kind: TStmtKind::GuiApp { name: n, body: b },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiWindowProp {
+                title,
+                width,
+                height,
+            } => {
+                let t = title.as_ref().map(|e| self.expr(e));
+                let w = width.as_ref().map(|e| self.expr(e));
+                let h = height.as_ref().map(|e| self.expr(e));
+                Some(TStmt {
+                    kind: TStmtKind::GuiWindowProp {
+                        title: t,
+                        width: w,
+                        height: h,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiAddWidget { kind, text, hint } => {
+                let tx = self.expr(text);
+                let hn = hint.as_ref().map(|e| self.expr(e));
+                Some(TStmt {
+                    kind: TStmtKind::GuiAddWidget {
+                        kind: *kind,
+                        text: tx,
+                        hint: hn,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiOnClick { button, body } => {
+                let bt = self.expr(button);
+                let idx = self.reg.funcs.len();
+                self.reg.states.push(InstState::Done(None));
+                self.reg.funcs.push(None);
+                let mut sub = Checker {
+                    sm: self.sm,
+                    reg: self.reg,
+                    cur_mod: self.cur_mod,
+                    vars: Vec::new(),
+                    scopes: vec![HashMap::new()],
+                    dead: HashMap::new(),
+                    loop_depth: 0,
+                    in_func_idx: Some(idx),
+                    in_http_route: false,
+                    cur_ret: None,
+                    seen_void_ret: false,
+                    diags: Vec::new(),
+                };
+                let tbody = sub.block_stmts(body, false);
+                self.diags.extend(sub.diags);
+                self.reg.funcs[idx] = Some(TFunc {
+                    symbol_name: format!("__kadir_gui_tikla_{idx}"),
+                    param_count: 0,
+                    vars: sub.vars,
+                    ret: None,
+                    body: tbody,
+                });
+                Some(TStmt {
+                    kind: TStmtKind::GuiOnClick {
+                        button: bt,
+                        handler_func_idx: idx as u32,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiLifecycle { kind, body } => {
+                let idx = self.reg.funcs.len();
+                self.reg.states.push(InstState::Done(None));
+                self.reg.funcs.push(None);
+                let mut sub = Checker {
+                    sm: self.sm,
+                    reg: self.reg,
+                    cur_mod: self.cur_mod,
+                    vars: Vec::new(),
+                    scopes: vec![HashMap::new()],
+                    dead: HashMap::new(),
+                    loop_depth: 0,
+                    in_func_idx: Some(idx),
+                    in_http_route: false,
+                    cur_ret: None,
+                    seen_void_ret: false,
+                    diags: Vec::new(),
+                };
+                let tbody = sub.block_stmts(body, false);
+                self.diags.extend(sub.diags);
+                self.reg.funcs[idx] = Some(TFunc {
+                    symbol_name: format!("__kadir_gui_yasam_{idx}"),
+                    param_count: 0,
+                    vars: sub.vars,
+                    ret: None,
+                    body: tbody,
+                });
+                Some(TStmt {
+                    kind: TStmtKind::GuiLifecycle {
+                        kind: *kind,
+                        handler_func_idx: idx as u32,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiMessage(msg) => {
+                let m = self.expr(msg);
+                Some(TStmt {
+                    kind: TStmtKind::GuiMessage(m),
+                    span: s.span,
+                })
+            }
+            StmtKind::GuiRun => Some(TStmt {
+                kind: TStmtKind::GuiRun,
+                span: s.span,
+            }),
+            StmtKind::GameApp(body) => {
+                let b = self.block_stmts(body, false);
+                Some(TStmt {
+                    kind: TStmtKind::GameApp(b),
+                    span: s.span,
+                })
+            }
+            StmtKind::GameWindowProp {
+                title,
+                width,
+                height,
+            } => Some(TStmt {
+                kind: TStmtKind::GameWindowProp {
+                    title: title.as_ref().map(|e| self.expr(e)),
+                    width: width.as_ref().map(|e| self.expr(e)),
+                    height: height.as_ref().map(|e| self.expr(e)),
+                },
+                span: s.span,
+            }),
+            StmtKind::GameEntity {
+                name,
+                x,
+                y,
+                w,
+                h,
+                color,
+            } => {
+                let mut tx = self.expr(x);
+                let mut ty = self.expr(y);
+                let mut tw = self.expr(w);
+                let mut th = self.expr(h);
+                for ex in [&mut tx, &mut ty, &mut tw, &mut th] {
+                    if ex.ty == Ty::Tam {
+                        let sp = ex.span;
+                        let inner = std::mem::replace(
+                            ex,
+                            TExpr {
+                                kind: TExprKind::Float(0.0),
+                                ty: Ty::Ondalik,
+                                span: sp,
+                            },
+                        );
+                        *ex = TExpr {
+                            kind: TExprKind::IntToFloat(Box::new(inner)),
+                            ty: Ty::Ondalik,
+                            span: sp,
+                        };
+                    }
+                }
+                let tc = self.expr(color);
+                Some(TStmt {
+                    kind: TStmtKind::GameEntity {
+                        name: name.clone(),
+                        x: Box::new(tx),
+                        y: Box::new(ty),
+                        w: Box::new(tw),
+                        h: Box::new(th),
+                        color: Box::new(tc),
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GameLoop(body) => {
+                let idx = self.reg.funcs.len();
+                self.reg.states.push(InstState::Done(None));
+                self.reg.funcs.push(None);
+                let mut sub = Checker {
+                    sm: self.sm,
+                    reg: self.reg,
+                    cur_mod: self.cur_mod,
+                    vars: Vec::new(),
+                    scopes: vec![HashMap::new()],
+                    dead: HashMap::new(),
+                    loop_depth: 0,
+                    in_func_idx: Some(idx),
+                    in_http_route: false,
+                    cur_ret: None,
+                    seen_void_ret: false,
+                    diags: Vec::new(),
+                };
+                let tbody = sub.block_stmts(body, false);
+                self.diags.extend(sub.diags);
+                self.reg.funcs[idx] = Some(TFunc {
+                    symbol_name: format!("__kadir_oyun_kare_{idx}"),
+                    param_count: 0,
+                    vars: sub.vars,
+                    ret: None,
+                    body: tbody,
+                });
+                Some(TStmt {
+                    kind: TStmtKind::GameLoop {
+                        handler_func_idx: idx as u32,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GameClear(c) => Some(TStmt {
+                kind: TStmtKind::GameClear(self.expr(c)),
+                span: s.span,
+            }),
+            StmtKind::GameDrawEntity(name) => Some(TStmt {
+                kind: TStmtKind::GameDrawEntity(name.clone()),
+                span: s.span,
+            }),
+            StmtKind::GameDrawText { text, x, y } => Some(TStmt {
+                kind: TStmtKind::GameDrawText {
+                    text: self.expr(text),
+                    x: x.as_ref().map(|e| self.expr(e)),
+                    y: y.as_ref().map(|e| self.expr(e)),
+                },
+                span: s.span,
+            }),
+            StmtKind::GameMoveEntity { name, dir, amount } => {
+                let mut amt = self.expr(amount);
+                if amt.ty == Ty::Tam {
+                    let sp = amt.span;
+                    amt = TExpr {
+                        kind: TExprKind::IntToFloat(Box::new(amt)),
+                        ty: Ty::Ondalik,
+                        span: sp,
+                    };
+                }
+                Some(TStmt {
+                    kind: TStmtKind::GameMoveEntity {
+                        name: name.clone(),
+                        dir: *dir,
+                        amount: amt,
+                    },
+                    span: s.span,
+                })
+            }
+            StmtKind::GamePlaySound(snd) => Some(TStmt {
+                kind: TStmtKind::GamePlaySound(self.expr(snd)),
+                span: s.span,
+            }),
+            StmtKind::GameStart => Some(TStmt {
+                kind: TStmtKind::GameStart,
+                span: s.span,
+            }),
+            StmtKind::GameStop => Some(TStmt {
+                kind: TStmtKind::GameStop,
+                span: s.span,
+            }),
+            StmtKind::RecordDef { name, .. } => {
+                self.diags.push(err(
+                    "K0354",
+                    name.span,
+                    "Tür tanımları yalnızca dosyanın üst düzeyinde yapılabilir.",
+                ));
+                None
+            }
+            StmtKind::ModuleUse { name, .. } => {
+                self.diags.push(err(
+                    "K0366",
+                    name.span,
+                    "`kütüphanesini kullan.` bildirimi yalnızca dosyanın üst düzeyinde yazılabilir.",
+                ));
+                None
+            }
+            StmtKind::Export { name, .. } => {
+                self.diags.push(err(
+                    "K0367",
+                    name.span,
+                    "`dışarıya aç.` bildirimi yalnızca dosyanın üst düzeyinde yazılabilir.",
+                ));
+                None
+            }
+            StmtKind::RecordCreate {
+                var,
+                module,
+                record_type,
+                fields,
+            } => {
+                if let Some(b) = self.lookup(&var.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        var.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Var olan bir değişkeni başka bir kayıtla değiştiremezsin."
+                        ),
+                    ));
+                    return None;
+                }
+                let rec_expr =
+                    self.build_record_new(module.as_ref(), record_type, fields, s.span)?;
+                let vid = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: var.text.clone(),
+                    ty: rec_expr.ty.clone(),
+                    readonly: false,
+                });
+                self.scopes.last_mut().unwrap().insert(
+                    var.key.clone(),
+                    Binding {
+                        id: vid,
+                        def_span: var.span,
+                    },
+                );
+                self.dead.remove(&var.key);
+                Some(TStmt {
+                    kind: TStmtKind::Define(vid, rec_expr),
+                    span: s.span,
+                })
+            }
+            StmtKind::FieldUpdate {
+                target,
+                chain,
+                value,
+            } => {
+                let var_id = self.resolve_word_ref(
+                    target,
+                    &[Some(Case::Genitive)],
+                    "alan güncelleme",
+                    true,
+                )?;
+                let start_ty = self.vars[var_id.0 as usize].ty.clone();
+                let path = self.resolve_field_chain(&start_ty, chain, s.span)?;
+                let expected_ty = path.last().unwrap().2.clone();
+                let mut val = self.expr(value);
+                if val.ty == Ty::Hata {
+                    return None;
+                }
+                if expected_ty == Ty::Ondalik && val.ty == Ty::Tam {
+                    val = Self::widen(val);
+                }
+                if val.ty != expected_ty {
+                    self.diags.push(terr(
+                        "K0355",
+                        value.span,
+                        format!(
+                            "Bu alan `{}` türünde ama `{}` türünde değer verdin.",
+                            self.ty_ad(&expected_ty),
+                            self.ty_ad(&val.ty)
+                        ),
+                    ));
+                    return None;
+                }
+                Some(TStmt {
+                    kind: TStmtKind::RecordFieldUpdate {
+                        target_var: var_id,
+                        path,
+                        value: val,
+                    },
+                    span: s.span,
+                })
+            }
+        }
+    }
+
+    fn ty_ad(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Kayit(id) => self
+                .reg
+                .records
+                .get(*id as usize)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| ty.ad()),
+            _ => ty.ad(),
+        }
+    }
+
+    fn resolve_record_field(&mut self, rec_id: u32, field_ref: &WordRef) -> Option<(u32, Ty)> {
+        let schema = self.reg.records.get(rec_id as usize)?.clone();
+        let keys: Vec<String> = schema.fields.iter().map(|f| f.key.clone()).collect();
+        let span = match field_ref {
+            WordRef::Word(id) => id.span,
+            WordRef::Apostrophe { span, .. } => *span,
+        };
+        let surface = match field_ref {
+            WordRef::Word(id) => id.text.clone(),
+            WordRef::Apostrophe { word, .. } => word.text.clone(),
+        };
+        match morph::resolve_field_word(&surface, &keys) {
+            ResolveResult::Unique(c) => {
+                let idx = schema.fields.iter().position(|f| f.key == c.stem_key)?;
+                Some((idx as u32, schema.fields[idx].ty.clone()))
+            }
+            ResolveResult::Ambiguous(cands) => {
+                let names: Vec<String> = cands
+                    .iter()
+                    .filter_map(|c| {
+                        schema
+                            .fields
+                            .iter()
+                            .find(|f| f.key == c.stem_key)
+                            .map(|f| f.name.clone())
+                    })
+                    .collect();
+                self.diags.push(err(
+                    "K0356",
+                    span,
+                    format!(
+                        "`{surface}` kelimesi `{}` türünde birden fazla alana uyuyor ({}); hangisini kastettiğini netleştir.",
+                        schema.name,
+                        names.join(", ")
+                    ),
+                ));
+                None
+            }
+            ResolveResult::NotFound { .. } => {
+                self.diags.push(err(
+                    "K0357",
+                    span,
+                    format!("`{}` türünde `{surface}` diye bir alan yok.", schema.name),
+                ));
+                None
+            }
+        }
+    }
+
+    fn resolve_field_chain(
+        &mut self,
+        start_ty: &Ty,
+        chain: &[WordRef],
+        span: Span,
+    ) -> Option<Vec<(u32, u32, Ty)>> {
+        let mut cur_ty = start_ty.clone();
+        let mut out = Vec::with_capacity(chain.len());
+        for wref in chain {
+            let Ty::Kayit(rec_id) = cur_ty else {
+                self.diags.push(terr(
+                    "K0358",
+                    span,
+                    format!(
+                        "`{}` bir kayıt türü değil; alanına erişemezsin.",
+                        self.ty_ad(&cur_ty)
+                    ),
+                ));
+                return None;
+            };
+            let (fidx, fty) = self.resolve_record_field(rec_id, wref)?;
+            out.push((rec_id, fidx, fty.clone()));
+            cur_ty = fty;
+        }
+        Some(out)
+    }
+
+    fn build_record_new(
+        &mut self,
+        module: Option<&Ident>,
+        record_type: &Ident,
+        fields: &[RecordFieldInit],
+        span: Span,
+    ) -> Option<TExpr> {
+        let rec_id = resolve_record_ref(
+            module,
+            record_type,
+            self.cur_mod,
+            &self.reg.mod_scopes,
+            &mut self.diags,
+        )?;
+        let schema = self.reg.records[rec_id as usize].clone();
+        let mut assigned: Vec<Option<TExpr>> = vec![None; schema.fields.len()];
+        let mut ok = true;
+        for fi in fields {
+            let Some((fidx, fty)) = self.resolve_record_field(rec_id, &fi.field_ref) else {
+                ok = false;
+                continue;
+            };
+            let idx = fidx as usize;
+            if assigned[idx].is_some() {
+                self.diags.push(err(
+                    "K0359",
+                    fi.span,
+                    format!(
+                        "`{}` türünde `{}` alanı birden fazla kez verilmiş.",
+                        schema.name, schema.fields[idx].name
+                    ),
+                ));
+                ok = false;
+                continue;
+            }
+            let mut val = match &fi.value {
+                RecordFieldInitValue::Expr(e) => self.expr(e),
+                RecordFieldInitValue::Nested {
+                    module: nm,
+                    record_type: nt,
+                    fields: nf,
+                } => {
+                    let Some(ne) = self.build_record_new(nm.as_ref(), nt, nf, fi.span) else {
+                        ok = false;
+                        continue;
+                    };
+                    ne
+                }
+            };
+            if val.ty == Ty::Hata {
+                ok = false;
+                continue;
+            }
+            if fty == Ty::Ondalik && val.ty == Ty::Tam {
+                val = Self::widen(val);
+            }
+            if val.ty != fty {
+                self.diags.push(terr(
+                    "K0355",
+                    fi.span,
+                    format!(
+                        "`{}` alanı `{}` türünde ama `{}` türünde değer verdin.",
+                        schema.fields[idx].name,
+                        self.ty_ad(&fty),
+                        self.ty_ad(&val.ty)
+                    ),
+                ));
+                ok = false;
+                continue;
+            }
+            assigned[idx] = Some(val);
+        }
+        let mut values = Vec::with_capacity(schema.fields.len());
+        let mut field_types = Vec::with_capacity(schema.fields.len());
+        for (i, slot) in assigned.into_iter().enumerate() {
+            field_types.push(schema.fields[i].ty.clone());
+            if let Some(v) = slot {
+                values.push(v);
+            } else {
+                self.diags.push(err(
+                    "K0359",
+                    span,
+                    format!(
+                        "`{}` kaydı oluşturulurken `{}` alanı eksik bırakıldı.",
+                        schema.name, schema.fields[i].name
+                    ),
+                ));
+                ok = false;
+            }
+        }
+        if !ok {
+            return None;
+        }
+        Some(TExpr {
+            kind: TExprKind::RecordNew {
+                record_id: rec_id,
+                field_types,
+                values,
+            },
+            ty: Ty::Kayit(rec_id),
+            span,
+        })
+    }
+
+    fn instantiate_func(
+        &mut self,
+        def: &FuncDefInfo,
+        arg_tys: &[Ty],
+        call_span: Span,
+    ) -> Option<(usize, Option<Ty>)> {
+        let key = (def.global_key.clone(), arg_tys.to_vec());
+        if let Some(&idx) = self.reg.instances.get(&key) {
+            return match self.reg.states[idx].clone() {
+                InstState::Done(r) => Some((idx, r)),
+                InstState::Checking(Some(r)) => Some((idx, Some(r))),
+                InstState::Checking(None) => {
+                    self.diags.push(terr(
+                        "K0347",
+                        call_span,
+                        format!(
+                            "`{}` işi özyinelemeli çağrılmadan önce en az bir yoldan `sonucunu geri ver.` ile dönüş türünü belli etmelidir.",
+                            def.name.text
+                        ),
+                    ));
+                    None
+                }
+            };
+        }
+
+        let active_count = self
+            .reg
+            .instances
+            .keys()
+            .filter(|(fk, _)| fk == &def.global_key)
+            .count();
+        if active_count >= 64 {
+            self.diags.push(terr(
+                "K0348",
+                call_span,
+                format!(
+                    "`{}` işi çok fazla farklı tür bileşimiyle çağrıldı (en fazla 64); sonsuz tür üretimi (polimorfik özyineleme) engellendi.",
+                    def.name.text
+                ),
+            ));
+            return None;
+        }
+
+        let idx = self.reg.states.len();
+        self.reg.instances.insert(key, idx);
+        self.reg.states.push(InstState::Checking(None));
+        self.reg.funcs.push(None);
+
+        let mut f_vars = Vec::with_capacity(def.params.len());
+        let mut f_scope = HashMap::new();
+        for (i, (p, ty)) in def.params.iter().zip(arg_tys.iter()).enumerate() {
+            let vid = VarId(i as u32);
+            f_vars.push(VarInfo {
+                name: p.text.clone(),
+                ty: ty.clone(),
+                readonly: false,
+            });
+            f_scope.insert(
+                p.key.clone(),
+                Binding {
+                    id: vid,
+                    def_span: p.span,
+                },
+            );
+        }
+
+        let mut fc = Checker {
+            sm: self.sm,
+            reg: self.reg,
+            cur_mod: def.owner_mod,
+            vars: f_vars,
+            scopes: vec![f_scope],
+            dead: HashMap::new(),
+            loop_depth: 0,
+            in_func_idx: Some(idx),
+            in_http_route: false,
+            cur_ret: None,
+            seen_void_ret: false,
+            diags: Vec::new(),
+        };
+        let body = fc.block_stmts(&def.body, false);
+        let ret_ty = fc.cur_ret.clone();
+        let f_vars_done = fc.vars;
+        let f_diags = fc.diags;
+
+        self.diags.extend(f_diags);
+        self.reg.states[idx] = InstState::Done(ret_ty.clone());
+        self.reg.funcs[idx] = Some(TFunc {
+            symbol_name: format!("kadir_is_{idx}_{}", def.name.key),
+            param_count: def.params.len(),
+            vars: f_vars_done,
+            ret: ret_ty.clone(),
+            body,
+        });
+        Some((idx, ret_ty))
+    }
+
+    fn poison(span: Span) -> TExpr {
+        TExpr {
+            kind: TExprKind::Int(0),
+            ty: Ty::Hata,
+            span,
+        }
+    }
+
+    fn widen(e: TExpr) -> TExpr {
+        if e.ty == Ty::Tam {
+            let span = e.span;
+            TExpr {
+                kind: TExprKind::IntToFloat(Box::new(e)),
+                ty: Ty::Ondalik,
+                span,
+            }
+        } else {
+            e
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> TExpr {
+        let span = e.span;
+        match &e.kind {
+            ExprKind::Int(v) => TExpr {
+                kind: TExprKind::Int(*v),
+                ty: Ty::Tam,
+                span,
+            },
+            ExprKind::Float(v) => TExpr {
+                kind: TExprKind::Float(*v),
+                ty: Ty::Ondalik,
+                span,
+            },
+            ExprKind::Str(s) => TExpr {
+                kind: TExprKind::Str(s.clone()),
+                ty: Ty::Metin,
+                span,
+            },
+            ExprKind::Template(_) => {
+                self.diags.push(terr(
+                    "K0323",
+                    span,
+                    "Metin içine `{değişken}` yerleştirmeyi şu an yalnızca `\"...\" de.` cümlesinde kullanabilirsin.",
+                ));
+                Self::poison(span)
+            }
+            ExprKind::Bool(b) => TExpr {
+                kind: TExprKind::Bool(*b),
+                ty: Ty::Mantik,
+                span,
+            },
+            ExprKind::MonotonicMs => TExpr {
+                kind: TExprKind::MonotonicMs,
+                ty: Ty::Tam,
+                span,
+            },
+            ExprKind::HttpReqBody => {
+                if !self.in_http_route {
+                    self.diags.push(err(
+                        "K0357",
+                        span,
+                        "`isteğin gövdesi` yalnızca bir web sunucusu rotası içinde kullanılabilir.",
+                    ));
+                }
+                TExpr {
+                    kind: TExprKind::HttpReqBody,
+                    ty: Ty::Metin,
+                    span,
+                }
+            }
+            ExprKind::HttpReqPath => {
+                if !self.in_http_route {
+                    self.diags.push(err(
+                        "K0357",
+                        span,
+                        "`isteğin yolu` yalnızca bir web sunucusu rotası içinde kullanılabilir.",
+                    ));
+                }
+                TExpr {
+                    kind: TExprKind::HttpReqPath,
+                    ty: Ty::Metin,
+                    span,
+                }
+            }
+            ExprKind::GuiReadInput(id_expr) => {
+                let id_t = self.expr(id_expr);
+                TExpr {
+                    kind: TExprKind::GuiReadInput(Box::new(id_t)),
+                    ty: Ty::Metin,
+                    span,
+                }
+            }
+            ExprKind::GameKeyDown(k) => TExpr {
+                kind: TExprKind::GameKeyDown(Box::new(self.expr(k))),
+                ty: Ty::Mantik,
+                span,
+            },
+            ExprKind::GameCollide(a, b) => TExpr {
+                kind: TExprKind::GameCollide(a.clone(), b.clone()),
+                ty: Ty::Mantik,
+                span,
+            },
+            ExprKind::GameDeltaTime => TExpr {
+                kind: TExprKind::GameDeltaTime,
+                ty: Ty::Ondalik,
+                span,
+            },
+            ExprKind::EmptyJsonObj => TExpr {
+                kind: TExprKind::EmptyJsonObj,
+                ty: Ty::Json,
+                span,
+            },
+            ExprKind::EmptyJsonArr => TExpr {
+                kind: TExprKind::EmptyJsonArr,
+                ty: Ty::Json,
+                span,
+            },
+            ExprKind::JsonValid(inner) => {
+                let x = self.expr(inner);
+                if x.ty != Ty::Metin && x.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0355",
+                        inner.span,
+                        format!(
+                            "JSON geçerlilik denetimi metin üzerinde yapılır ama burada {} var.",
+                            x.ty.ad()
+                        ),
+                    ));
+                }
+                TExpr {
+                    kind: TExprKind::JsonValid(Box::new(x)),
+                    ty: Ty::Mantik,
+                    span,
+                }
+            }
+            ExprKind::EmptyList => TExpr {
+                kind: TExprKind::EmptyList,
+                ty: Ty::Liste(Box::new(Ty::Bilinmeyen)),
+                span,
+            },
+            ExprKind::EmptyDict => TExpr {
+                kind: TExprKind::EmptyDict,
+                ty: Ty::Sozluk(Box::new(Ty::Bilinmeyen), Box::new(Ty::Bilinmeyen)),
+                span,
+            },
+            ExprKind::ListLit(items) => {
+                if items.is_empty() {
+                    return TExpr {
+                        kind: TExprKind::EmptyList,
+                        ty: Ty::Liste(Box::new(Ty::Bilinmeyen)),
+                        span,
+                    };
+                }
+                let mut t_items = Vec::with_capacity(items.len());
+                let mut elem_ty: Option<Ty> = None;
+                for it in items {
+                    let te = self.expr(it);
+                    if te.ty == Ty::Hata {
+                        return Self::poison(span);
+                    }
+                    match &elem_ty {
+                        None => elem_ty = Some(te.ty.clone()),
+                        Some(et) if *et != te.ty => {
+                            self.diags.push(terr(
+                                "K0328",
+                                it.span,
+                                format!(
+                                    "Listedeki tüm elemanlar aynı türde olmalı; önceki {}, bu ise {}.",
+                                    et.ad(),
+                                    te.ty.ad()
+                                ),
+                            ));
+                            return Self::poison(span);
+                        }
+                        _ => {}
+                    }
+                    t_items.push(te);
+                }
+                let et = elem_ty.unwrap_or(Ty::Bilinmeyen);
+                TExpr {
+                    kind: TExprKind::ListLit(t_items),
+                    ty: Ty::Liste(Box::new(et)),
+                    span,
+                }
+            }
+            ExprKind::Index { target, index } => {
+                let t = self.expr(target);
+                let idx = self.expr(index);
+                if t.ty == Ty::Hata || idx.ty == Ty::Hata {
+                    return Self::poison(span);
+                }
+                match t.ty.clone() {
+                    Ty::Liste(ic) => {
+                        if idx.ty != Ty::Tam {
+                            self.diags.push(terr(
+                                "K0329",
+                                index.span,
+                                format!(
+                                    "Liste sırası tam sayı olmalı ama burada {} var.",
+                                    idx.ty.ad()
+                                ),
+                            ));
+                            return Self::poison(span);
+                        }
+                        TExpr {
+                            kind: TExprKind::Index {
+                                target: Box::new(t),
+                                index: Box::new(idx),
+                            },
+                            ty: *ic,
+                            span,
+                        }
+                    }
+                    Ty::Sozluk(k, v) => {
+                        if *k == Ty::Bilinmeyen || *v == Ty::Bilinmeyen {
+                            self.diags.push(terr(
+                                "K0325",
+                                target.span,
+                                "Bu sözlüğe henüz değer eklenmemiş.",
+                            ));
+                            return Self::poison(span);
+                        }
+                        if idx.ty != *k {
+                            self.diags.push(terr(
+                                "K0328",
+                                index.span,
+                                format!(
+                                    "Sözlük anahtarı {} olmalı ama {} verdin.",
+                                    k.ad(),
+                                    idx.ty.ad()
+                                ),
+                            ));
+                            return Self::poison(span);
+                        }
+                        TExpr {
+                            kind: TExprKind::DictIndex {
+                                target: Box::new(t),
+                                key: Box::new(idx),
+                            },
+                            ty: *v,
+                            span,
+                        }
+                    }
+                    Ty::Metin => {
+                        if idx.ty != Ty::Tam {
+                            self.diags.push(terr(
+                                "K0329",
+                                index.span,
+                                format!(
+                                    "Metin karakter sırası tam sayı olmalı ama burada {} var.",
+                                    idx.ty.ad()
+                                ),
+                            ));
+                            return Self::poison(span);
+                        }
+                        TExpr {
+                            kind: TExprKind::TextIndex {
+                                target: Box::new(t),
+                                index: Box::new(idx),
+                            },
+                            ty: Ty::Metin,
+                            span,
+                        }
+                    }
+                    Ty::Json => {
+                        if idx.ty == Ty::Metin {
+                            TExpr {
+                                kind: TExprKind::JsonField {
+                                    target: Box::new(t),
+                                    key: Box::new(idx),
+                                },
+                                ty: Ty::Json,
+                                span,
+                            }
+                        } else if idx.ty == Ty::Tam {
+                            TExpr {
+                                kind: TExprKind::JsonArrayAt {
+                                    target: Box::new(t),
+                                    index: Box::new(idx),
+                                },
+                                ty: Ty::Json,
+                                span,
+                            }
+                        } else {
+                            self.diags.push(terr(
+                                "K0355",
+                                index.span,
+                                format!("JSON erişimi metin anahtar veya tam sayı sıra ister ama burada {} var.", idx.ty.ad()),
+                            ));
+                            Self::poison(span)
+                        }
+                    }
+                    diger => {
+                        self.diags.push(terr(
+                            "K0326",
+                            target.span,
+                            format!("`[]` ile erişim yalnızca liste, sözlük veya metinde yapılır; burada {} var.", diger.ad()),
+                        ));
+                        Self::poison(span)
+                    }
+                }
+            }
+            ExprKind::ListLen(wref) => {
+                let Some(id) =
+                    self.resolve_word_ref(wref, &[Some(Case::Genitive)], "eleman sayısı", false)
+                else {
+                    return Self::poison(span);
+                };
+                match &self.vars[id.0 as usize].ty {
+                    Ty::Liste(_) => TExpr {
+                        kind: TExprKind::ListLen(id),
+                        ty: Ty::Tam,
+                        span,
+                    },
+                    Ty::Sozluk(_, _) => TExpr {
+                        kind: TExprKind::DictLen(id),
+                        ty: Ty::Tam,
+                        span,
+                    },
+                    Ty::Json => TExpr {
+                        kind: TExprKind::JsonLen(id),
+                        ty: Ty::Tam,
+                        span,
+                    },
+                    Ty::Hata => Self::poison(span),
+                    diger => {
+                        self.diags.push(terr(
+                            "K0326",
+                            span,
+                            format!(
+                                "`{}` bir liste veya sözlük değil ({}); eleman sayısı alınamaz.",
+                                self.vars[id.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        Self::poison(span)
+                    }
+                }
+            }
+            ExprKind::TextLen(wref) => {
+                let Some(id) = self.resolve_word_ref(
+                    wref,
+                    &[Some(Case::Genitive), None],
+                    "karakter sayısı",
+                    false,
+                ) else {
+                    return Self::poison(span);
+                };
+                match &self.vars[id.0 as usize].ty {
+                    Ty::Metin => TExpr {
+                        kind: TExprKind::TextLen(id),
+                        ty: Ty::Tam,
+                        span,
+                    },
+                    Ty::Hata => Self::poison(span),
+                    diger => {
+                        self.diags.push(terr(
+                            "K0353",
+                            span,
+                            format!(
+                                "`{}` bir metin değil ({}); karakter sayısı alınamaz.",
+                                self.vars[id.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        Self::poison(span)
+                    }
+                }
+            }
+            ExprKind::Contains { container, item } => {
+                let it = self.expr(item);
+                let Some(id) = self.resolve_word_ref(
+                    container,
+                    &[Some(Case::Locative), None],
+                    "var mı",
+                    false,
+                ) else {
+                    return Self::poison(span);
+                };
+                match self.vars[id.0 as usize].ty.clone() {
+                    Ty::Liste(_) => {
+                        self.unify_list_elem(id, &it.ty, item.span);
+                        TExpr {
+                            kind: TExprKind::Contains {
+                                container: id,
+                                item: Box::new(it),
+                            },
+                            ty: Ty::Mantik,
+                            span,
+                        }
+                    }
+                    Ty::Sozluk(_, _) => {
+                        self.unify_dict_key(id, &it.ty, item.span);
+                        TExpr {
+                            kind: TExprKind::DictContains {
+                                container: id,
+                                key: Box::new(it),
+                            },
+                            ty: Ty::Mantik,
+                            span,
+                        }
+                    }
+                    Ty::Json => {
+                        if it.ty != Ty::Metin && it.ty != Ty::Hata {
+                            self.diags.push(terr(
+                                "K0355",
+                                item.span,
+                                format!(
+                                    "JSON içinde aranan alan adı metin olmalı ama burada {} var.",
+                                    it.ty.ad()
+                                ),
+                            ));
+                        }
+                        TExpr {
+                            kind: TExprKind::JsonContains {
+                                container: id,
+                                key: Box::new(it),
+                            },
+                            ty: Ty::Mantik,
+                            span,
+                        }
+                    }
+                    Ty::Metin => {
+                        if it.ty != Ty::Metin && it.ty != Ty::Hata {
+                            self.diags.push(terr(
+                                "K0353",
+                                item.span,
+                                format!(
+                                    "Metin içinde aranan değer metin olmalı ama burada {} var.",
+                                    it.ty.ad()
+                                ),
+                            ));
+                        }
+                        TExpr {
+                            kind: TExprKind::TextContains {
+                                container: id,
+                                needle: Box::new(it),
+                            },
+                            ty: Ty::Mantik,
+                            span,
+                        }
+                    }
+                    Ty::Hata => Self::poison(span),
+                    diger => {
+                        self.diags.push(terr(
+                            "K0326",
+                            span,
+                            format!(
+                                "`{}` bir liste, sözlük veya metin değil ({}); `var mı` sorulamaz.",
+                                self.vars[id.0 as usize].name,
+                                diger.ad()
+                            ),
+                        ));
+                        Self::poison(span)
+                    }
+                }
+            }
+            ExprKind::TextStartsWith { text, prefix } => {
+                let t = self.expr(text);
+                let p = self.expr(prefix);
+                if t.ty != Ty::Metin && t.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        text.span,
+                        format!(
+                            "`ile başlıyor` yalnızca metinle kullanılır ama burada {} var.",
+                            t.ty.ad()
+                        ),
+                    ));
+                }
+                if p.ty != Ty::Metin && p.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        prefix.span,
+                        format!("Aranan önek metin olmalı ama burada {} var.", p.ty.ad()),
+                    ));
+                }
+                TExpr {
+                    kind: TExprKind::TextStartsWith {
+                        text: Box::new(t),
+                        prefix: Box::new(p),
+                    },
+                    ty: Ty::Mantik,
+                    span,
+                }
+            }
+            ExprKind::TextEndsWith { text, suffix } => {
+                let t = self.expr(text);
+                let s_ex = self.expr(suffix);
+                if t.ty != Ty::Metin && t.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        text.span,
+                        format!(
+                            "`ile bitiyor` yalnızca metinle kullanılır ama burada {} var.",
+                            t.ty.ad()
+                        ),
+                    ));
+                }
+                if s_ex.ty != Ty::Metin && s_ex.ty != Ty::Hata {
+                    self.diags.push(terr(
+                        "K0353",
+                        suffix.span,
+                        format!("Aranan sonek metin olmalı ama burada {} var.", s_ex.ty.ad()),
+                    ));
+                }
+                TExpr {
+                    kind: TExprKind::TextEndsWith {
+                        text: Box::new(t),
+                        suffix: Box::new(s_ex),
+                    },
+                    ty: Ty::Mantik,
+                    span,
+                }
+            }
+            ExprKind::TextSlice { text, start, end } => {
+                let Some(id) = self.resolve_word_ref(
+                    text,
+                    &[Some(Case::Genitive), None],
+                    "metin dilimi",
+                    false,
+                ) else {
+                    return Self::poison(span);
+                };
+                if self.vars[id.0 as usize].ty != Ty::Metin
+                    && self.vars[id.0 as usize].ty != Ty::Hata
+                {
+                    self.diags.push(terr(
+                        "K0353",
+                        span,
+                        format!(
+                            "`{}` bir metin değil ({}); karakter dilimi alınamaz.",
+                            self.vars[id.0 as usize].name,
+                            self.vars[id.0 as usize].ty.ad()
+                        ),
+                    ));
+                }
+                let s_ex = self.expr(start);
+                let e_ex = self.expr(end);
+                TExpr {
+                    kind: TExprKind::TextSlice {
+                        text: id,
+                        start: Box::new(s_ex),
+                        end: Box::new(e_ex),
+                    },
+                    ty: Ty::Metin,
+                    span,
+                }
+            }
+            ExprKind::Var(id) => match self.lookup(&id.key) {
+                Some(b) => {
+                    let (vid, ty) = (b.id, self.vars[b.id.0 as usize].ty.clone());
+                    TExpr {
+                        kind: TExprKind::Var(vid),
+                        ty,
+                        span,
+                    }
+                }
+                None => {
+                    self.undefined(id, false);
+                    Self::poison(span)
+                }
+            },
+            ExprKind::Unary(UnOp::Neg, inner) => {
+                let v = self.expr(inner);
+                if v.ty == Ty::Hata {
+                    return Self::poison(span);
+                }
+                if !v.ty.sayisal() {
+                    self.diags.push(terr(
+                        "K0312",
+                        span,
+                        format!(
+                            "Eksi işareti yalnızca sayılara uygulanır ama burada {} var.",
+                            v.ty.ad()
+                        ),
+                    ));
+                    return Self::poison(span);
+                }
+                let ty = v.ty.clone();
+                TExpr {
+                    kind: TExprKind::Neg(Box::new(v)),
+                    ty,
+                    span,
+                }
+            }
+            ExprKind::Unary(UnOp::Not, inner) => {
+                let v = self.expr(inner);
+                if v.ty == Ty::Hata {
+                    return Self::poison(span);
+                }
+                if v.ty != Ty::Mantik {
+                    self.diags.push(terr(
+                        "K0313",
+                        span,
+                        format!("`değil` yalnızca doğru/yanlış değerlerine uygulanır ama burada {} var.", v.ty.ad()),
+                    ));
+                    return Self::poison(span);
+                }
+                TExpr {
+                    kind: TExprKind::Not(Box::new(v)),
+                    ty: Ty::Mantik,
+                    span,
+                }
+            }
+            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, span),
+            ExprKind::Compare(op, l, r) => {
+                let (l, r) = (self.expr(l), self.expr(r));
+                if l.ty == Ty::Hata || r.ty == Ty::Hata {
+                    return Self::poison(span);
+                }
+                let (l, r, oty) = if l.ty.sayisal() && r.ty.sayisal() {
+                    if l.ty == r.ty {
+                        let t = l.ty.clone();
+                        (l, r, t)
+                    } else {
+                        (Self::widen(l), Self::widen(r), Ty::Ondalik)
+                    }
+                } else if l.ty == Ty::Mantik
+                    && r.ty == Ty::Mantik
+                    && matches!(op, CmpOp::Eq | CmpOp::Ne)
+                {
+                    (l, r, Ty::Mantik)
+                } else if l.ty == Ty::Metin
+                    && r.ty == Ty::Metin
+                    && matches!(op, CmpOp::Eq | CmpOp::Ne)
+                {
+                    (l, r, Ty::Metin)
+                } else if (matches!(l.ty, Ty::Liste(_))
+                    || matches!(l.ty, Ty::Sozluk(_, _))
+                    || matches!(l.ty, Ty::Kayit(_)))
+                    && l.ty == r.ty
+                    && matches!(op, CmpOp::Eq | CmpOp::Ne)
+                {
+                    let t = l.ty.clone();
+                    (l, r, t)
+                } else {
+                    self.diags.push(terr(
+                        "K0315",
+                        span,
+                        format!("{} ile {} karşılaştırılamaz.", l.ty.ad(), r.ty.ad()),
+                    ));
+                    return Self::poison(span);
+                };
+                TExpr {
+                    kind: TExprKind::Cmp(*op, oty, Box::new(l), Box::new(r)),
+                    ty: Ty::Mantik,
+                    span,
+                }
+            }
+            ExprKind::FieldAccess { target, chain } => {
+                let Some(var_id) =
+                    self.resolve_word_ref(target, &[Some(Case::Genitive)], "alan okuma", false)
+                else {
+                    return Self::poison(span);
+                };
+                let start_ty = self.vars[var_id.0 as usize].ty.clone();
+                let Some(path) = self.resolve_field_chain(&start_ty, chain, span) else {
+                    return Self::poison(span);
+                };
+                let mut cur = TExpr {
+                    kind: TExprKind::Var(var_id),
+                    ty: start_ty,
+                    span,
+                };
+                for (_, fidx, fty) in path {
+                    cur = TExpr {
+                        kind: TExprKind::RecordFieldGet {
+                            target: Box::new(cur),
+                            field_idx: fidx,
+                            field_ty: fty.clone(),
+                        },
+                        ty: fty,
+                        span,
+                    };
+                }
+                cur
+            }
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, span: Span) -> TExpr {
+        let (l, r) = (self.expr(l), self.expr(r));
+        if l.ty == Ty::Hata || r.ty == Ty::Hata {
+            return Self::poison(span);
+        }
+        let mk = |op: TBin, l: TExpr, r: TExpr, ty: Ty| TExpr {
+            kind: TExprKind::Bin(op, Box::new(l), Box::new(r)),
+            ty,
+            span,
+        };
+        match op {
+            BinOp::And | BinOp::Or => {
+                if l.ty != Ty::Mantik || r.ty != Ty::Mantik {
+                    let bad = if l.ty != Ty::Mantik { &l.ty } else { &r.ty };
+                    self.diags.push(terr(
+                        "K0316",
+                        span,
+                        format!(
+                            "`ve`/`veya` yalnızca doğru/yanlış değerlerini birleştirir ama burada {} var.",
+                            bad.ad()
+                        ),
+                    ));
+                    return Self::poison(span);
+                }
+                mk(
+                    if op == BinOp::And {
+                        TBin::And
+                    } else {
+                        TBin::Or
+                    },
+                    l,
+                    r,
+                    Ty::Mantik,
+                )
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                if l.ty == Ty::Metin && r.ty == Ty::Metin && op == BinOp::Add {
+                    return TExpr {
+                        kind: TExprKind::TextConcat(Box::new(l), Box::new(r)),
+                        ty: Ty::Metin,
+                        span,
+                    };
+                }
+                if !l.ty.sayisal() || !r.ty.sayisal() {
+                    let msg = if (l.ty == Ty::Metin) != (r.ty == Ty::Metin) && op == BinOp::Add {
+                        "Bir metin ile bir sayıyı toplamaya çalışıyorsun. Metne değer eklemek için `\"yaş: {yaş}\"` biçimini kullanabilirsin.".to_string()
+                    } else {
+                        format!(
+                            "Bu işlem yalnızca sayılarla yapılır ama burada {} ve {} var.",
+                            l.ty.ad(),
+                            r.ty.ad()
+                        )
+                    };
+                    self.diags.push(terr("K0318", span, msg));
+                    return Self::poison(span);
+                }
+                match (op, &l.ty, &r.ty) {
+                    (BinOp::Div, _, _) => {
+                        mk(TBin::Div, Self::widen(l), Self::widen(r), Ty::Ondalik)
+                    }
+                    (_, Ty::Tam, Ty::Tam) => {
+                        let o = match op {
+                            BinOp::Add => TBin::Add,
+                            BinOp::Sub => TBin::Sub,
+                            _ => TBin::Mul,
+                        };
+                        mk(o, l, r, Ty::Tam)
+                    }
+                    _ => {
+                        let o = match op {
+                            BinOp::Add => TBin::Add,
+                            BinOp::Sub => TBin::Sub,
+                            _ => TBin::Mul,
+                        };
+                        mk(o, Self::widen(l), Self::widen(r), Ty::Ondalik)
+                    }
+                }
+            }
+            BinOp::FloorDiv | BinOp::Rem => {
+                if l.ty != Ty::Tam || r.ty != Ty::Tam {
+                    self.diags.push(terr(
+                        "K0319",
+                        span,
+                        "`//` ve `%` işlemleri bu sürümde yalnızca tam sayılarla çalışıyor. Ondalıklı bölme için `/` kullan.",
+                    ));
+                    return Self::poison(span);
+                }
+                mk(
+                    if op == BinOp::FloorDiv {
+                        TBin::FloorDiv
+                    } else {
+                        TBin::Rem
+                    },
+                    l,
+                    r,
+                    Ty::Tam,
+                )
+            }
+        }
+    }
+}
