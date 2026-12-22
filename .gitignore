@@ -1,0 +1,9 @@
+target/
+*.o
+*.db
+*.tmp
+*.bak
+.kadir_islem/
+.env
+*.pem
+*.key
