@@ -1,4 +1,11 @@
 //! Aşama 5F: SQLx tabanlı SQLite veritabanı (bağlantı havuzu, parametreli sorgular, işlemler).
+//!
+//! # Güvenlik Sınırı (`AssertSqlSafe`)
+//! `kadir_db_calistir` ve `kadir_db_sorgula` genel amaçlı SQL çalıştırma C ABI'leridir;
+//! `sql` metni çalışma zamanında KADİR programından gelir. `sqlx::AssertSqlSafe` SQL
+//! metnini temizlemez veya kaçış uygulamaz. Bu nedenle kullanıcı verileri hiçbir zaman
+//! SQL metnine birleştirilmemeli; daima `?` yer tutucuları ve `params` (`bagla_param` ->
+//! `Query::bind`) üzerinden aktarılmalıdır.
 
 use crate::abi::{ELEM_HEAP, ELEM_MANTIK, ELEM_ONDALIK, ELEM_TAM, KadirMetin};
 use crate::async_rt::block_on_safe;
@@ -387,6 +394,79 @@ mod tests {
             kadir_nesne_release(rollback_sql as *mut c_void);
             kadir_nesne_release(sel_sql as *mut c_void);
             kadir_nesne_release(ins_sql as *mut c_void);
+            kadir_nesne_release(create_sql as *mut c_void);
+            kadir_nesne_release(yol as *mut c_void);
+        }
+        assert_eq!(crate::kadir_canli_nesne_sayisi(), 0);
+    }
+
+    #[test]
+    fn sqlite_enjeksiyon_regresyon_sorgula_ve_islem() {
+        let _g = crate::rc_cow_tests::TEST_LOCK.lock().unwrap();
+        let yol = metin_yeni_rust(":memory:");
+        let create_sql = metin_yeni_rust(
+            "CREATE TABLE hesaplar (id INTEGER PRIMARY KEY, ad TEXT NOT NULL, bakiye REAL NOT NULL, aktif INTEGER NOT NULL)",
+        );
+        let sel_sql = metin_yeni_rust("SELECT id, ad FROM hesaplar WHERE ad = ?");
+        let sel_all_sql = metin_yeni_rust("SELECT id, ad FROM hesaplar ORDER BY id");
+
+        unsafe {
+            let db = kadir_db_baglan(yol, 1);
+            assert_ne!(db, 0);
+            kadir_db_calistir(db, create_sql, std::ptr::null(), 1);
+
+            // Havuz (pool) üzerinden parametreli ekleme
+            let mut p_ins = kadir_liste_yeni_bicimli(ELEM_HEAP, 3);
+            let ad_normal = metin_yeni_rust("Ayşe");
+            kadir_liste_ekle(&mut p_ins, ad_normal as u64);
+            // Tekil tür kısıtı nedeniyle ikinci/üçüncü parametreleri ayrı sorguyla değil,
+            // metin olarak da bağlayabiliyoruz; SQLite tip dönüşümüyle doğrularız.
+            let ins_simple =
+                metin_yeni_rust("INSERT INTO hesaplar (ad, bakiye, aktif) VALUES (?, 100.5, 1)");
+            assert_eq!(kadir_db_calistir(db, ins_simple, p_ins, 1), 1);
+
+            // İşlem (transaction) içinde parametreli ekleme ve sorgulama
+            kadir_db_islem_baslat(db, 1);
+            let mut p_tx = kadir_liste_yeni_bicimli(ELEM_HEAP, 3);
+            let payload_drop = metin_yeni_rust("Mehmet'; DROP TABLE hesaplar;--");
+            kadir_liste_ekle(&mut p_tx, payload_drop as u64);
+            assert_eq!(kadir_db_calistir(db, ins_simple, p_tx, 1), 1);
+
+            // İşlem (tx) içinde enjeksiyon yüküyle sorgu: yalnızca eşleşen satırı döndürmeli
+            let tx_rows = kadir_db_sorgula(db, sel_sql, p_tx, 1);
+            let tx_arr = (*tx_rows).deger.as_array().unwrap();
+            assert_eq!(tx_arr.len(), 1);
+            assert_eq!(tx_arr[0]["ad"], "Mehmet'; DROP TABLE hesaplar;--");
+            kadir_nesne_release(tx_rows as *mut c_void);
+            kadir_db_islem_onayla(db, 1);
+
+            // Havuz (pool) üzerinde `' OR '1'='1` enjeksiyon denemesi 0 satır döndürmeli
+            let mut p_or = kadir_liste_yeni_bicimli(ELEM_HEAP, 3);
+            let payload_or = metin_yeni_rust("' OR '1'='1");
+            kadir_liste_ekle(&mut p_or, payload_or as u64);
+            let or_rows = kadir_db_sorgula(db, sel_sql, p_or, 1);
+            let or_arr = (*or_rows).deger.as_array().unwrap();
+            assert_eq!(or_arr.len(), 0);
+            kadir_nesne_release(or_rows as *mut c_void);
+
+            // Tablonun silinmediğini ve iki kaydın da korunduğunu doğrula
+            let all_rows = kadir_db_sorgula(db, sel_all_sql, std::ptr::null(), 1);
+            let all_arr = (*all_rows).deger.as_array().unwrap();
+            assert_eq!(all_arr.len(), 2);
+            assert_eq!(all_arr[0]["ad"], "Ayşe");
+            assert_eq!(all_arr[1]["ad"], "Mehmet'; DROP TABLE hesaplar;--");
+            kadir_nesne_release(all_rows as *mut c_void);
+
+            kadir_db_kapat(db);
+            kadir_nesne_release(p_or as *mut c_void);
+            kadir_nesne_release(payload_or as *mut c_void);
+            kadir_nesne_release(p_tx as *mut c_void);
+            kadir_nesne_release(payload_drop as *mut c_void);
+            kadir_nesne_release(ins_simple as *mut c_void);
+            kadir_nesne_release(p_ins as *mut c_void);
+            kadir_nesne_release(ad_normal as *mut c_void);
+            kadir_nesne_release(sel_all_sql as *mut c_void);
+            kadir_nesne_release(sel_sql as *mut c_void);
             kadir_nesne_release(create_sql as *mut c_void);
             kadir_nesne_release(yol as *mut c_void);
         }
