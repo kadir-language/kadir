@@ -259,7 +259,12 @@ fn wasm_val_ty(t: Ty) -> ValType {
         Ty::I64 | Ty::Str => ValType::I64,
         Ty::F64 => ValType::F64,
         Ty::Bool => ValType::I32,
-        Ty::List { .. } | Ty::Dict { .. } | Ty::Json | Ty::HttpResp | Ty::Record(_) => ValType::I64,
+        Ty::List { .. }
+        | Ty::Dict { .. }
+        | Ty::Json
+        | Ty::HttpResp
+        | Ty::Record(_)
+        | Ty::Enum(_) => ValType::I64,
     }
 }
 
