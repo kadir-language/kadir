@@ -1,0 +1,83 @@
+/* KADIR Black & Yellow Starlight Theme */
+:root,
+:root[data-theme='dark'],
+:root[data-theme='light'] {
+  --sl-color-bg: #050507;
+  --sl-color-bg-nav: #090a0d;
+  --sl-color-bg-sidebar: #090a0d;
+  --sl-color-bg-inline-code: #14161c;
+  --sl-color-hairline-light: rgba(245, 196, 0, 0.16);
+  --sl-color-hairline: rgba(255, 255, 255, 0.1);
+  --sl-color-text: #e6e7eb;
+  --sl-color-text-accent: #f5c400;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e4e4e7;
+  --sl-color-gray-2: #b4b6be;
+  --sl-color-gray-3: #8c8f99;
+  --sl-color-gray-4: #4b4e57;
+  --sl-color-gray-5: #1f2229;
+  --sl-color-gray-6: #111318;
+  --sl-color-accent-low: rgba(245, 196, 0, 0.12);
+  --sl-color-accent: #f5c400;
+  --sl-color-accent-high: #ffd60a;
+}
+
+.sl-markdown-content a:hover {
+  color: #ffd60a;
+}
+
+.sl-markdown-content pre,
+.expressive-code .frame {
+  border-color: rgba(245, 196, 0, 0.2) !important;
+}
+
+/* Hide redundant theme toggle (KADIR uses official black & yellow identity) */
+starlight-theme-select {
+  display: none !important;
+}
+
+/* Fix Pagefind search modal contrast on dark theme */
+dialog[aria-label],
+#starlight__search,
+.pagefind-ui {
+  --pagefind-ui-primary: #f5c400;
+  --pagefind-ui-text: #f4f4f6;
+  --pagefind-ui-background: #0f1014;
+  --pagefind-ui-border: rgba(245, 196, 0, 0.28);
+  --pagefind-ui-tag: #16181f;
+}
+
+#starlight__search .pagefind-ui__search-input {
+  background: #050507 !important;
+  color: #f4f4f6 !important;
+  border-color: rgba(245, 196, 0, 0.35) !important;
+}
+
+#starlight__search .pagefind-ui__result-link {
+  color: #f5c400 !important;
+}
+
+#starlight__search .pagefind-ui__result-excerpt {
+  color: #b4b6be !important;
+}
+
+/* Reading progress bar for documentation */
+.kadir-doc-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2px;
+  width: 0%;
+  background: linear-gradient(90deg, #f5c400, #ffd60a);
+  z-index: 9999;
+  transition: width 0.1s linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
