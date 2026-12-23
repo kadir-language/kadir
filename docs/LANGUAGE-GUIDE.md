@@ -252,7 +252,35 @@ notları "sonuç.txt" dosyasının sonuna ekle.
 - Modüller ve dışa aktarma: `matematik kütüphanesini kullan.`, `araçlar/matematik kütüphanesini kullan.`, `topla işini dışarıya aç.`, `kişi türünü dışarıya aç.`, `matematik kütüphanesindeki topla işini 10 ve 20 ile yap, sonucu toplam olarak aklında tut.`
 - **Kapsam sınırı:** Kayıtlar ve çok dosyalı modüller Cranelift native ELF üzerinde doğrulandı; WebAssembly (`wasm.rs`) arka ucunda kayıt desteği henüz uygulanmamıştır (ertelendi).
 
-## 21. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
+## 21. Durumlar (Enum ve ADT) (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12B)
+```kadir
+durum Renk:
+    Kırmızı
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+    Dikdörtgen(genişlik: ondalıklı sayı, yükseklik: ondalıklı sayı)
+    Renkli(renk: Renk, etiket: metin)
+tamamdır.
+
+s1 Şekil::Daire(yarıçap: 2.5) olsun.
+s2 Şekil::Dikdörtgen(3.0, 4.0) olsun.
+s3 Şekil::Nokta olsun.
+
+s4 diye bir Şekil'in Renkli durumunu oluştur:
+    renk'i Renk::Rgb(r: 10, g: 20, b: 30) olsun.
+    etiket'i "güneş" olsun.
+tamamdır.
+```
+- **Sözdizimi:** `durum AD [tanımla]: ... tamamdır.` ile bir veya daha fazla durum (parametresiz veya `alan: tür` biçiminde veri taşıyan) tanımlanır. Değer oluşturmak için hem `DURUM::VARYANT(...)` ifadesi (konumsal veya adlandırılmış argümanlarla) hem de `AD[,] [diye bir] [MODÜL kütüphanesindeki] DURUM'un VARYANT durumunu oluştur[: ... tamamdır. | .]` deyimi desteklenir.
+- **Modül ve kayıt uyumu:** `AD türünü dışarıya aç.` hem kayıtları hem durumları dışa aktarır. Durum türleri kayıt alanlarında, listelerde, sözlüklerde, iş parametrelerinde ve dönüş değerlerinde kullanılabilir; yapısal eşitlik (`eşit mi` / `farklı mı`) desteklenir.
+- **Bellek yönetimi:** `KadirDurum` (`TUR_DURUM = 7`) RC + COW değer semantiği ile yönetilir; `KADIR_LEAK_CHECK=1` altında sıfır sızıntı doğrulanmıştır.
+- **Sonraki alt aşama:** `eşle` desen eşleme (12C) ve `Seçenek[T]` / `Sonuç[T, H]` (12D) sonraki alt aşamalarda eklenecektir.
+
+## 22. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
 - **Harici paket kullanımı (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):**
   - Tireli paketler ve alt modüller tırnaklı yazılır ve `olarak` takma adı zorunludur: `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.`
   - Tire içermeyen tek adlı paketlerde takma ad isteğe bağlıdır: `matematik kütüphanesini kullan.` veya `matematik kütüphanesini mat olarak kullan.`
