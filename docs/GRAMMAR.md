@@ -44,7 +44,9 @@ yazdır      = ifade "de" ;
 artırma     = AD_BELIRTME ifade? ("artır" | "azalt") ;                (* ifade zorunlu: semantik hata *)
 sonucu_tut  = "," ("sonucu"|"cevabı"|"içeriğini"|"sırasını") AD "olarak" [biçim] "aklında" "tut" ;
 (* ---- bloklar ---- *)
-blok        = koşul_bloğu | tekrar_bloğu | dene_bloğu | iş_tanımı ;
+blok        = koşul_bloğu | tekrar_bloğu | dene_bloğu | iş_tanımı | kayıt_tanımı | durum_tanımı ;
+durum_tanımı= "durum" AD ["tanımla"] ":" { VARYANT [ "(" alan {"," alan} ")" ] } "tamamdır" "." ;
+durum_üret  = AD [","] ["diye" "bir"] [AD "kütüphanesindeki"] AD_İLGİ VARYANT ("durumunu"|"durumu") "oluştur" (":" { alan_ataması } "tamamdır" "." | ".") ;
 koşul_bloğu = koşul_soru "öyleyse" ":" { deyim }
               { "yoksa" koşul_soru "öyleyse" ":" { deyim } }
               [ "değilse" ":" { deyim } ] "tamamdır" "." ;
