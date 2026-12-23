@@ -253,41 +253,164 @@ fn hata_yolunda_bellek_sizintisi_yok_ve_asiri_derin_blok_paniksiz() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+fn fuzz_girdi_uret(seed: &mut u64, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        out.push((*seed & 0xff) as u8);
+    }
+    out
+}
+
 #[test]
-fn deterministik_fuzz_ayristiricilar_paniksiz() {
-    let tmp = gecici_dizin("fuzz");
-    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next_u8 = || -> u8 {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed & 0xff) as u8
-    };
+fn fuzz_sekiz_bilesen_ayri_olcum_testi() {
+    let tmp = gecici_dizin("fuzz8");
+    let baslangic_seed: u64 = 0x9E37_79B9_7F4A_7C15;
 
-    for i in 0..120 {
-        let len = (i % 96) + 1;
-        let bytes: Vec<u8> = (0..len).map(|_| next_u8()).collect();
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+    // 1. Lexer (2000 girdi)
+    let mut s = baslangic_seed ^ 0x01;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 160) + 1);
+        let text = String::from_utf8_lossy(&bytes);
+        let (_, diags) = kadir_syntax::lexer::lex(&text);
+        if !diags.is_empty() {
+            red += 1;
+        }
+    }
+    println!(
+        "FUZZ_RAPOR|lexer|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x01,
+        t0.elapsed().as_millis()
+    );
 
-        let _ = kadir_syntax::parse(&text);
+    // 2. Parser (2000 girdi)
+    let mut s = baslangic_seed ^ 0x02;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 160) + 1);
+        let text = String::from_utf8_lossy(&bytes);
+        let p = kadir_syntax::parse(&text);
+        if !p.diagnostics.is_empty() {
+            red += 1;
+        }
+    }
+    println!(
+        "FUZZ_RAPOR|parser|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x02,
+        t0.elapsed().as_millis()
+    );
+
+    // 3. Morfoloji (2000 girdi)
+    let mut s = baslangic_seed ^ 0x03;
+    let t0 = std::time::Instant::now();
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 64) + 1);
+        let text = String::from_utf8_lossy(&bytes);
         let _ = kadir_morphology::normalize(&text);
         let _ = kadir_morphology::turkish_lower(&text);
         let _ = kadir_morphology::ident_key(&text);
         let _ = kadir_morphology::check_suffix(kadir_morphology::Case::Accusative, &text, &text);
         let _ = kadir_morphology::expected_question_particle(&text);
-        let _ = Manifest::parse_and_validate(&text, None);
-        let _ = parse_semver(&text, None);
-        let _ = parse_surum_araligi(&text, None);
-        let _ = KilitDosyasi::parse_and_validate(&text, None);
-        let _ = imzali_indeks_ayristir("ornek", &bytes, 1_700_000_000);
+    }
+    println!(
+        "FUZZ_RAPOR|morfoloji|girdi=2000|seed=0x{:x}|sure_ms={}|hata=0|panik=0",
+        baslangic_seed ^ 0x03,
+        t0.elapsed().as_millis()
+    );
 
-        let arsiv_yolu = tmp.join(format!("fuzz_{i}.tar.gz"));
+    // 4. Manifest ayrıştırıcısı (2000 girdi)
+    let mut s = baslangic_seed ^ 0x04;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 160) + 1);
+        let text = String::from_utf8_lossy(&bytes);
+        if Manifest::parse_and_validate(&text, None).is_err() {
+            red += 1;
+        }
+    }
+    println!(
+        "FUZZ_RAPOR|manifest|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x04,
+        t0.elapsed().as_millis()
+    );
+
+    // 5. SemVer ve Sürüm Aralığı ayrıştırıcısı (2000 girdi)
+    let mut s = baslangic_seed ^ 0x05;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 64) + 1);
+        let text = String::from_utf8_lossy(&bytes);
+        if parse_semver(&text, None).is_err() {
+            red += 1;
+        }
+        let _ = parse_surum_araligi(&text, None);
+    }
+    println!(
+        "FUZZ_RAPOR|semver|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x05,
+        t0.elapsed().as_millis()
+    );
+
+    // 6. Kilit dosyası okuyucusu (2000 girdi)
+    let mut s = baslangic_seed ^ 0x06;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 160) + 1);
+        let text = String::from_utf8_lossy(&bytes);
+        if KilitDosyasi::parse_and_validate(&text, None).is_err() {
+            red += 1;
+        }
+    }
+    println!(
+        "FUZZ_RAPOR|kilit|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x06,
+        t0.elapsed().as_millis()
+    );
+
+    // 7. USTAR / GZIP arşiv açıcı (1000 girdi)
+    let mut s = baslangic_seed ^ 0x07;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..1000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 600) + 1);
+        let arsiv_yolu = tmp.join("fuzz.tar.gz");
         std::fs::write(&arsiv_yolu, &bytes).unwrap();
-        let hedef = tmp.join(format!("out_{i}"));
+        let hedef = tmp.join("out");
         let sha = crate::manifest::sha256_hex(&bytes);
-        let _ = guvenli_targz_ac(&arsiv_yolu, &sha, &hedef);
+        if guvenli_targz_ac(&arsiv_yolu, &sha, &hedef).is_err() {
+            red += 1;
+        }
         let _ = std::fs::remove_dir_all(&hedef);
     }
+    println!(
+        "FUZZ_RAPOR|ustar_gzip|girdi=1000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x07,
+        t0.elapsed().as_millis()
+    );
+
+    // 8. JSON indeks ayrıştırıcısı (2000 girdi)
+    let mut s = baslangic_seed ^ 0x08;
+    let t0 = std::time::Instant::now();
+    let mut red = 0usize;
+    for i in 0..2000 {
+        let bytes = fuzz_girdi_uret(&mut s, (i % 200) + 1);
+        if imzali_indeks_ayristir("ornek", &bytes, 1_700_000_000).is_err() {
+            red += 1;
+        }
+    }
+    println!(
+        "FUZZ_RAPOR|json_indeks|girdi=2000|seed=0x{:x}|sure_ms={}|hata={red}|panik=0",
+        baslangic_seed ^ 0x08,
+        t0.elapsed().as_millis()
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
