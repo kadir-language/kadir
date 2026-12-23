@@ -159,6 +159,44 @@ fn verify_func(m: &Module, f: &Func) -> Result<(), String> {
                     }
                 ),
                 Inst::RecordNew { dst, record_id, .. } => def!(*dst, Ty::Record(*record_id)),
+                Inst::EnumNew { dst, enum_id, .. } => def!(*dst, Ty::Enum(*enum_id)),
+                Inst::EnumSetReg {
+                    dst,
+                    enum_val,
+                    item,
+                    item_ty,
+                    ..
+                } => {
+                    let et = ty_of(*enum_val)?;
+                    if !matches!(et, Ty::Enum(_)) {
+                        return Err(format!("b{bi}: durum bekleniyordu"));
+                    }
+                    use_reg(*item, *item_ty, &defined)?;
+                    def!(*dst, et)
+                }
+                Inst::EnumTag { dst, enum_val } => {
+                    if !matches!(ty_of(*enum_val)?, Ty::Enum(_)) {
+                        return Err(format!("b{bi}: durum bekleniyordu"));
+                    }
+                    if !defined[enum_val.0 as usize] {
+                        return Err(format!("b{bi}: r{} tanımlanmadan kullanıldı", enum_val.0));
+                    }
+                    def!(*dst, Ty::I64)
+                }
+                Inst::EnumField {
+                    dst,
+                    enum_val,
+                    field_ty,
+                    ..
+                } => {
+                    if !matches!(ty_of(*enum_val)?, Ty::Enum(_)) {
+                        return Err(format!("b{bi}: durum bekleniyordu"));
+                    }
+                    if !defined[enum_val.0 as usize] {
+                        return Err(format!("b{bi}: r{} tanımlanmadan kullanıldı", enum_val.0));
+                    }
+                    def!(*dst, *field_ty)
+                }
                 Inst::RecordGet {
                     dst, rec, field_ty, ..
                 } => {
@@ -872,4 +910,79 @@ fn verify_func(m: &Module, f: &Func) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Block, Func, Inst, Module, Reg, Term, Ty};
+
+    #[test]
+    fn enum_tag_ve_alan_dogrulama() {
+        let gecerli = Module {
+            strings: vec![],
+            funcs: vec![],
+            main: Func {
+                name: "ana".into(),
+                params: vec![],
+                ret: None,
+                locals: vec![],
+                regs: vec![Ty::Enum(0), Ty::I64, Ty::Enum(0), Ty::I64, Ty::I64],
+                blocks: vec![Block {
+                    insts: vec![
+                        Inst::EnumNew {
+                            dst: Reg(0),
+                            enum_id: 0,
+                            tag: 1,
+                            elem_kinds: vec![0],
+                        },
+                        Inst::ConstI { dst: Reg(1), v: 42 },
+                        Inst::EnumSetReg {
+                            dst: Reg(2),
+                            enum_val: Reg(0),
+                            field_idx: 0,
+                            item: Reg(1),
+                            item_ty: Ty::I64,
+                        },
+                        Inst::EnumTag {
+                            dst: Reg(3),
+                            enum_val: Reg(2),
+                        },
+                        Inst::EnumField {
+                            dst: Reg(4),
+                            enum_val: Reg(2),
+                            field_idx: 0,
+                            field_ty: Ty::I64,
+                        },
+                    ],
+                    term: Term::Return,
+                }],
+            },
+        };
+        assert!(verify(&gecerli).is_ok());
+
+        // Geçersiz: EnumTag hedefi Enum olmayan bir yazmaçta çağrılamaz
+        let gecersiz = Module {
+            strings: vec![],
+            funcs: vec![],
+            main: Func {
+                name: "ana".into(),
+                params: vec![],
+                ret: None,
+                locals: vec![],
+                regs: vec![Ty::I64, Ty::I64],
+                blocks: vec![Block {
+                    insts: vec![
+                        Inst::ConstI { dst: Reg(0), v: 7 },
+                        Inst::EnumTag {
+                            dst: Reg(1),
+                            enum_val: Reg(0),
+                        },
+                    ],
+                    term: Term::Return,
+                }],
+            },
+        };
+        assert!(verify(&gecersiz).is_err());
+    }
 }
