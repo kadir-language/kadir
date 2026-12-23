@@ -18,4 +18,24 @@ kadir'in yaşı artık 26 olsun.
 kadir'in adını de.
 ```
 
-Modules export symbols with `dışarıya aç.` and import local files via `"yol" kütüphanesini ad olarak kullan.`.
+Modules export symbols with `dışarıya aç.` and import local files via `modul kütüphanesini ad olarak kullan.`.
+
+## Enums & Algebraic Data Types (`durum`)
+
+```kadir title="durumlar.ak"
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+    Dikdörtgen(genişlik: ondalıklı sayı, yükseklik: ondalıklı sayı)
+tamamdır.
+
+s1 Şekil::Daire(yarıçap: 2.5) olsun.
+s2 Şekil::Dikdörtgen(3.0, 4.0) olsun.
+s3 Şekil::Nokta olsun.
+
+s4 diye bir Şekil'in Daire durumunu oluştur:
+    yarıçap'ı 5.0 olsun.
+tamamdır.
+```
+
+Enums support parameterless and payload-carrying variants, nested enums, record fields, lists/dicts, structural equality, and module exports (`Şekil türünü dışarıya aç.`).
