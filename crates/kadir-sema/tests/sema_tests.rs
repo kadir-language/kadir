@@ -238,12 +238,28 @@ tamamdır.
     sema_err("sabit liste [1] olsun.\nlisteyi boşalt.", "K0365");
     sema_err("sabit liste [1, 2] olsun.\nliste[0] 5 olsun.", "K0365");
 
-    // Olumsuz: sabit sözlük mutasyonu
-    sema_err("sabit s boş sözlük olsun.\ns[\"a\"] 1 olsun.", "K0365");
+    // Olumsuz: sabit sözlük mutasyonları (ekleme, güncelleme, silme, boşaltma)
+    sema_err("sabit soz boş sözlük olsun.\nsoz[\"a\"] 1 olsun.", "K0365");
+    sema_err(
+        "d boş sözlük olsun.\nd[\"a\"] 1 olsun.\nsabit soz d olsun.\nsoz[\"a\"] 2 olsun.",
+        "K0365",
+    );
+    sema_err(
+        "d boş sözlük olsun.\nd[\"a\"] 1 olsun.\nsabit soz d olsun.\nsoz'dan \"a\" çıkar.",
+        "K0365",
+    );
+    sema_err(
+        "d boş sözlük olsun.\nd[\"a\"] 1 olsun.\nsabit soz d olsun.\nsoz'u boşalt.",
+        "K0365",
+    );
 
-    // Olumsuz: sabit kayıt alanı mutasyonu
+    // Olumsuz: sabit kayıt alanı mutasyonu (sözlük alanı dahil)
     sema_err(
         "kişi diye bir tür tanımla:\n    yaş tam sayı türünde olsun.\ntamamdır.\nalt diye bir kişi oluştur:\n    yaşı 10 olsun.\ntamamdır.\nsabit k alt olsun.\nk'nin yaşı artık 20 olsun.",
+        "K0365",
+    );
+    sema_err(
+        "d boş sözlük olsun.\nd[\"a\"] 1 olsun.\npoşet diye bir tür tanımla:\n    veri tam sayı -> tam sayı sözlüğü türünde olsun.\ntamamdır.\n# metin -> tam sayı sözlüğü alanı güncelleme engeli\nkutu diye bir tür tanımla:\n    notlar metin -> tam sayı sözlüğü türünde olsun.\ntamamdır.\nk1 diye bir kutu oluştur:\n    notları d olsun.\ntamamdır.\nsabit sk k1 olsun.\nsk'nin notları artık d olsun.",
         "K0365",
     );
 }
