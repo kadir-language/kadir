@@ -3305,7 +3305,22 @@ impl<'a> Parser<'a> {
     }
 
     fn define_statement(&mut self, first: usize, last: usize, span: Span) -> PResult<Stmt> {
-        let name_tok = &self.toks[first];
+        let mut cursor = first;
+        let mut is_const = false;
+        let mut has_mut_kw = false;
+        let mut leading_update = false;
+        if cursor + 1 < last && is_kw(&self.toks[cursor], "sabit") {
+            is_const = true;
+            has_mut_kw = true;
+            cursor += 1;
+        } else if cursor + 1 < last && is_kw(&self.toks[cursor], "değişken") {
+            has_mut_kw = true;
+            cursor += 1;
+        } else if cursor + 1 < last && is_kw(&self.toks[cursor], "artık") {
+            leading_update = true;
+            cursor += 1;
+        }
+        let name_tok = &self.toks[cursor];
         // Kayıt alanı güncelleme: `kadir'in [adresinin ...] yaşı artık 26 olsun.`
         if let TokKind::WordSuffix { suffix, .. } = &name_tok.kind
             && is_genitive_suffix(suffix)
@@ -3375,12 +3390,19 @@ impl<'a> Parser<'a> {
                 ));
             }
         };
-        let mut i = first + 1;
+        let mut i = cursor + 1;
         if i < last && matches!(self.toks[i].kind, TokKind::Comma) {
             i += 1;
         }
-        let mut is_update = false;
+        let mut is_update = leading_update;
         if i < last && is_kw(&self.toks[i], "artık") {
+            if has_mut_kw {
+                return Err(perr(
+                    "K0208",
+                    self.toks[i].span,
+                    "Yeni tanımlamada `artık` kullanamazsın; güncelleme için `ad artık değer olsun.` yaz.",
+                ));
+            }
             is_update = true;
             i += 1;
             if i < last && matches!(self.toks[i].kind, TokKind::Comma) {
@@ -3402,7 +3424,11 @@ impl<'a> Parser<'a> {
         let kind = if is_update {
             StmtKind::Update { name, value }
         } else {
-            StmtKind::Define { name, value }
+            StmtKind::Define {
+                name,
+                value,
+                is_const,
+            }
         };
         Ok(Stmt { kind, span })
     }
