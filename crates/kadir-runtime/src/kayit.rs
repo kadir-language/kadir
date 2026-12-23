@@ -280,8 +280,9 @@ mod tests {
                 0
             );
 
-            // İç içe adres güncellemesi: adres1 paylaşıldığı için COW ile ayrılmalı.
+            // İç içe adres güncellemesi: alan_al ödünç işaretçi döndürür, alan_yaz bir sahiplik tüketir.
             let mut a_k1 = kadir_kayit_alan_al(k1, 1) as *mut KadirKayit;
+            kadir_nesne_retain(a_k1 as *mut c_void);
             a_k1 = kadir_kayit_alan_yaz(a_k1, 0, ankara as u64);
             k1 = kadir_kayit_alan_yaz(k1, 1, a_k1 as u64);
             kadir_nesne_release(a_k1 as *mut c_void);
@@ -289,6 +290,16 @@ mod tests {
             let a_k2 = kadir_kayit_alan_al(k2, 1) as *const KadirKayit;
             assert_ne!(kadir_kayit_alan_al(a_k2, 0), ankara as u64);
 
+            // `kadir_kayit_alt_kayit_ac` üzerinden iç içe COW güncellemesi
+            let k3 = kadir_kayit_yeni(2, 2, dis_tipler.as_ptr());
+            let mut k3 = kadir_kayit_alan_yaz(k3, 0, 40);
+            k3 = kadir_kayit_alan_yaz(k3, 1, adres1 as u64);
+            let k3_alt = kadir_kayit_alt_kayit_ac(k3, 1);
+            let _ = kadir_kayit_alan_yaz(k3_alt, 0, ankara as u64);
+            assert_ne!(kadir_kayit_alan_al(k3_alt, 0), istanbul as u64);
+            assert_eq!(kadir_kayit_alan_al(a_k2, 0), istanbul as u64);
+
+            kadir_nesne_release(k3 as *mut c_void);
             kadir_nesne_release(istanbul as *mut c_void);
             kadir_nesne_release(ankara as *mut c_void);
             kadir_nesne_release(adres1 as *mut c_void);
