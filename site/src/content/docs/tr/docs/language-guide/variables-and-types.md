@@ -3,15 +3,17 @@ title: "Değişkenler ve Türler"
 description: "Değişken tanımlama, güncelleme ve temel veri türleri."
 ---
 
-Değişkenler `olsun.` ile tanımlanır, `artık ... olsun.` ile güncellenir.
+Değiştirilebilir değişkenler `değişken` (veya geriye dönük uyumluluk için doğrudan `olsun.`) ile tanımlanır, `artık ... olsun.` ile güncellenir. Yeniden atanamayan ve mutasyona kapalı bağlar `sabit` ile tanımlanır:
 
 ```kadir title="degiskenler.ak"
+sabit pi 3.14159 olsun.
+değişken yaş 25 olsun.
 isim "Kadir" olsun.
-yaş 25 olsun.
 oran 3.5 olsun.
 aktif doğru olsun.
 
-yaş artık 26 olsun.
+artık yaş 26 olsun.
+yaş artık 27 olsun.
 "Merhaba {isim}, yaşın {yaş}." de.
 ```
 
