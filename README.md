@@ -1,9 +1,12 @@
-# KADİR
+# KADİR (`KADİR Programming Language`)
 
 Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten genel amaçlı programlama dili.
 
+- Resmî tanım: `KADİR Programming Language`
 - Kaynak uzantısı: `.ak`
 - Komut: `kadir`
+- Sürüm: `0.1.0`
+- Organizasyon / Depo: https://github.com/kadir-language · https://github.com/kadir-language/kadir
 - Geliştirme dili: Rust (`1.100.1`, `edition = "2024"`)
 - Arka uç: Cranelift (`0.139.0`) + kendi IR'ımız (`kadir-ir`) + Rust Runtime (`libkadir_runtime.a`)
 
@@ -18,7 +21,7 @@ Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten g
 - **Aşama 7 (Oyun geliştirme altyapısı):** ✅ Tamamlandı (7A–7G: Game Runtime, 2D grafik/sprite, `geçen_süre` tabanlı oyun döngüsü, gerçek pencere + headless doğrulama, klavye/fare girişi, AABB/daire çarpışma, ses ve oynanabilir ilk 2D oyun `examples/oyun_ilk.ak`; `raylib` prototip ve Godot GDExtension canlı editör doğrulaması bekliyor).
 - **Aşama 8 (Kullanıcı tanımlı türler, kayıtlar ve modüller):** ✅ Tamamlandı (8A–8G: `tür tanımla`, kayıt oluşturma, Türkçe iyelik/hâl eki çözümleme, iç içe kayıtlar ve RC+COW, yapısal eşitlik, `kütüphanesini kullan.` / `dışarıya aç.`, çok dosyalı derleme, döngü/güvenlik/çakışma denetimi ve native ELF doğrulama).
 - **Aşama 9 (Paket yöneticisi ve harici kütüphaneler):** ✅ Tamamlandı (9A–9G: `kadir.toml` / `kadir.lock`, deterministik SemVer 2.0 çözücü, güvenli `.tar.gz` önbellek + `kadir-tree-v1`, HTTPS + `Ed25519` imzalı indeks ve replay koruması, TOCTOU-güvenli paket modülü yükleme, çökme kurtarmalı işlem günlüğü ve `kadir paket` CLI iş akışları; çevrimiçi akışlar yerel TLS 1.3 test deposuyla doğrulandı).
-- **Aşama 10 (Genel stabilizasyon, güvenlik denetimi ve 0.1.0 hazırlığı):** ⏳ Devam ediyor.
+- **Aşama 10 (Genel stabilizasyon, güvenlik denetimi ve 0.1.0 hazırlığı):** ✅ Tamamlandı (`0.1.0` Linux x86-64 sürümü onaylandı).
 
 ## Paket Yöneticisi (`kadir paket`)
 - `kadir paket ekle <paket> [@sürüm] [--onayla]` — İmzalı indeksten paketi çözer, güvenlik uyarısı sonrası onay alır ve kurar.
