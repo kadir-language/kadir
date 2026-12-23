@@ -198,3 +198,52 @@ fn asama8_kayit_turleri_ve_modul_hatalari() {
     let checked = kadir_sema::check(&parsed.program, &sm);
     assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
 }
+
+#[test]
+fn asama12a_sabit_ve_degisken() {
+    // Olumlu: sabit, değişken, eski sözdizimi, çalışma zamanı değeri ve iç içe kapsamlar
+    let ok_src = r#"
+sabit pi 3.14159 olsun.
+değişken yaş 25 olsun.
+eski 10 olsun.
+
+artık yaş 26 olsun.
+yaş artık 27 olsun.
+eskiyi 2 artır.
+
+sabit hesaplanan yaş * 2 olsun.
+yaş 20'den büyük mü? öyleyse:
+    sabit mesaj "büyük" olsun.
+    mesaj de.
+tamamdır.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let parsed = kadir_syntax::parse(&sm.text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let checked = kadir_sema::check(&parsed.program, &sm);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+
+    // Olumsuz: sabit yeniden atama (her iki biçim)
+    sema_err("sabit pi 3.14 olsun.\npi artık 3.0 olsun.", "K0365");
+    sema_err("sabit pi 3.14 olsun.\nartık pi 3.0 olsun.", "K0365");
+
+    // Olumsuz: sabit artırma ve azaltma (Türkçe ekle)
+    sema_err("sabit sınır 10 olsun.\nsınırı 1 artır.", "K0365");
+    sema_err("sabit sınır 10 olsun.\nsınırı 1 azalt.", "K0365");
+
+    // Olumsuz: sabit liste mutasyonları
+    sema_err("sabit liste [1, 2] olsun.\nlisteye 3 ekle.", "K0365");
+    sema_err("sabit liste [1, 2] olsun.\nlisteden 1 çıkar.", "K0365");
+    sema_err("sabit liste [2, 1] olsun.\nlisteyi sırala.", "K0365");
+    sema_err("sabit liste [1] olsun.\nlisteyi boşalt.", "K0365");
+    sema_err("sabit liste [1, 2] olsun.\nliste[0] 5 olsun.", "K0365");
+
+    // Olumsuz: sabit sözlük mutasyonu
+    sema_err("sabit s boş sözlük olsun.\ns[\"a\"] 1 olsun.", "K0365");
+
+    // Olumsuz: sabit kayıt alanı mutasyonu
+    sema_err(
+        "kişi diye bir tür tanımla:\n    yaş tam sayı türünde olsun.\ntamamdır.\nalt diye bir kişi oluştur:\n    yaşı 10 olsun.\ntamamdır.\nsabit k alt olsun.\nk'nin yaşı artık 20 olsun.",
+        "K0365",
+    );
+}
