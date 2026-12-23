@@ -119,6 +119,27 @@ pub enum ExprKind {
         target: WordRef,
         chain: Vec<WordRef>,
     },
+    /// `[MODÜL::]DURUM::VARYANT[(arg1, ...)]`
+    EnumInit {
+        module: Option<Ident>,
+        enum_type: Ident,
+        variant: Ident,
+        args: Vec<EnumArgInit>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumArgInit {
+    pub name: Option<Ident>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumVariantDef {
+    pub name: Ident,
+    pub fields: Vec<RecordFieldDef>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -555,6 +576,19 @@ pub enum StmtKind {
     Export {
         kind: ExportKind,
         name: Ident,
+    },
+    /// `durum AD: ... tamamdır.`
+    EnumDef {
+        name: Ident,
+        variants: Vec<EnumVariantDef>,
+    },
+    /// `AD, [MODÜL kütüphanesindeki] DURUM'un VARYANT durumunu oluştur[: ... tamamdır. | .]`
+    EnumCreate {
+        var: Ident,
+        module: Option<Ident>,
+        enum_type: Ident,
+        variant: Ident,
+        fields: Vec<RecordFieldInit>,
     },
 }
 
