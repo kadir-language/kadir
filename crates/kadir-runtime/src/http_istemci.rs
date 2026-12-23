@@ -139,6 +139,9 @@ pub unsafe extern "C" fn kadir_http_istek(
 /// `c` geçerli `KadirHttpCevap` olmalı.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kadir_http_durum(c: *const KadirHttpCevap) -> i64 {
+    if c.is_null() {
+        return 0;
+    }
     // SAFETY: `c` geçerlidir.
     unsafe { (*c).durum }
 }
@@ -147,6 +150,9 @@ pub unsafe extern "C" fn kadir_http_durum(c: *const KadirHttpCevap) -> i64 {
 /// `c` geçerli `KadirHttpCevap` olmalı.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kadir_http_icerik(c: *const KadirHttpCevap) -> *mut KadirMetin {
+    if c.is_null() {
+        return metin_yeni_rust("");
+    }
     // SAFETY: `c` geçerlidir.
     metin_yeni_rust(unsafe { &(*c).icerik })
 }
@@ -158,10 +164,48 @@ pub unsafe extern "C" fn kadir_http_baslik(
     c: *const KadirHttpCevap,
     ad: *const KadirMetin,
 ) -> *mut KadirMetin {
+    if c.is_null() {
+        return metin_yeni_rust("");
+    }
     // SAFETY: `c` ve `ad` geçerlidir.
     let key = unsafe { metin_slice(ad) }.to_ascii_lowercase();
     let val = unsafe { (*c).basliklar.get(&key) }
         .map(String::as_str)
         .unwrap_or("");
     metin_yeni_rust(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{kadir_hata_al_ve_temizle, kadir_hata_var_mi, kadir_nesne_release};
+
+    #[test]
+    fn c_abi_null_isaretci_guvenlik_testi() {
+        let _g = crate::rc_cow_tests::TEST_LOCK.lock().unwrap();
+        let baslangic = crate::kadir_canli_nesne_sayisi();
+        unsafe {
+            assert_eq!(kadir_http_durum(std::ptr::null()), 0);
+            let bos1 = kadir_http_icerik(std::ptr::null());
+            assert!(!bos1.is_null());
+            kadir_nesne_release(bos1.cast());
+
+            let bos2 = kadir_http_baslik(std::ptr::null(), std::ptr::null());
+            assert!(!bos2.is_null());
+            kadir_nesne_release(bos2.cast());
+
+            kadir_nesne_release(kadir_hata_al_ve_temizle().cast());
+            let err_c = kadir_http_istek(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            );
+            assert!(err_c.is_null());
+            assert_eq!(kadir_hata_var_mi(), 1);
+            kadir_nesne_release(kadir_hata_al_ve_temizle().cast());
+        }
+        assert_eq!(crate::kadir_canli_nesne_sayisi(), baslangic);
+    }
 }
