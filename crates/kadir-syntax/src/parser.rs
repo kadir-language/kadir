@@ -144,6 +144,7 @@ fn describe(t: &Token) -> String {
         TokKind::Dot => "`.`".into(),
         TokKind::Comma => "`,`".into(),
         TokKind::Colon => "`:`".into(),
+        TokKind::ColonColon => "`::`".into(),
         TokKind::Question => "`?`".into(),
         TokKind::LParen => "`(`".into(),
         TokKind::RParen => "`)`".into(),
@@ -692,6 +693,45 @@ impl<'a> Parser<'a> {
             });
         }
 
+        // `durum AD [tanımla]: ... tamamdır.`
+        if (slice.len() == 2 || (slice.len() == 3 && is_kw(&slice[2], "tanımla")))
+            && is_kw(&slice[0], "durum")
+        {
+            let name = match parse_ident(&slice[1]) {
+                Ok(id) => id,
+                Err(d) => {
+                    self.diags.push(d);
+                    self.pos = term + 1;
+                    self.skip_block_body();
+                    return None;
+                }
+            };
+            self.pos = term + 1;
+            let variants = self.parse_enum_def_variants(open_span);
+            let end_span = self.expect_tamamdir(open_span);
+            return Some(Stmt {
+                kind: StmtKind::EnumDef { name, variants },
+                span: open_span.to(end_span),
+            });
+        }
+
+        // `AD[,] [MODÜL kütüphanesindeki] DURUM'un VARYANT durumunu oluştur:`
+        if let Some((var, module, enum_type, variant)) = self.try_parse_enum_create_header(slice) {
+            self.pos = term + 1;
+            let fields = self.parse_record_fields_block(open_span);
+            let end_span = self.expect_tamamdir(open_span);
+            return Some(Stmt {
+                kind: StmtKind::EnumCreate {
+                    var,
+                    module,
+                    enum_type,
+                    variant,
+                    fields,
+                },
+                span: open_span.to(end_span),
+            });
+        }
+
         // `AD diye bir tür tanımla:`
         if slice.len() == 5
             && is_kw(&slice[1], "diye")
@@ -724,6 +764,8 @@ impl<'a> Parser<'a> {
             && (is_kw(&slice[2], "bir")
                 || (slice.len() == 6 && is_kw(&slice[3], "kütüphanesindeki")))
             && !is_kw(&slice[slice.len() - 2], "iş")
+            && !is_kw(&slice[slice.len() - 2], "durumunu")
+            && !is_kw(&slice[slice.len() - 2], "durumu")
         {
             let var = match parse_ident(&slice[0]) {
                 Ok(id) => id,
@@ -1003,6 +1045,21 @@ impl<'a> Parser<'a> {
             unreachable!("boş cümle önceden elendi");
         }
         let last_tok = &self.toks[last];
+        if is_kw(last_tok, "oluştur")
+            && let Some((var, module, enum_type, variant)) =
+                self.try_parse_enum_create_header(&self.toks[first..term])
+        {
+            return Ok(Stmt {
+                kind: StmtKind::EnumCreate {
+                    var,
+                    module,
+                    enum_type,
+                    variant,
+                    fields: Vec::new(),
+                },
+                span,
+            });
+        }
         if is_kw(last_tok, "de") {
             let body = &self.toks[first..last];
             if body.is_empty() {
@@ -3575,6 +3632,143 @@ impl<'a> Parser<'a> {
         fields
     }
 
+    fn try_parse_enum_create_header(
+        &self,
+        slice: &[Token],
+    ) -> Option<(Ident, Option<Ident>, Ident, Ident)> {
+        let n = slice.len();
+        if n < 5 || !is_kw(&slice[n - 1], "oluştur") || !is_kw(&slice[n - 2], "durumunu") {
+            return None;
+        }
+        let var = parse_ident(&slice[0]).ok()?;
+        let mut idx = 1;
+        if idx < n && matches!(slice[idx].kind, TokKind::Comma) {
+            idx += 1;
+        }
+        if idx + 1 < n && is_kw(&slice[idx], "diye") && is_kw(&slice[idx + 1], "bir") {
+            idx += 2;
+        }
+        let mut module = None;
+        if idx + 2 < n - 2 && is_kw(&slice[idx + 1], "kütüphanesindeki") {
+            module = Some(parse_ident(&slice[idx]).ok()?);
+            idx += 2;
+        }
+        if idx + 2 != n - 2 {
+            return None;
+        }
+        let enum_tok = &slice[idx];
+        let enum_type = match &enum_tok.kind {
+            TokKind::WordSuffix { word, suffix } if is_genitive_suffix(suffix) => Ident {
+                text: morph::normalize(word),
+                key: morph::ident_key(word),
+                span: enum_tok.span,
+            },
+            _ => return None,
+        };
+        let variant = parse_ident(&slice[idx + 1]).ok()?;
+        Some((var, module, enum_type, variant))
+    }
+
+    fn parse_enum_def_variants(&mut self, open_span: Span) -> Vec<EnumVariantDef> {
+        let mut variants = Vec::new();
+        while !self.at_eof() {
+            let t = self.peek().clone();
+            if let TokKind::Word(ref w) = t.kind
+                && morph::ident_key(w) == "tamamdır"
+            {
+                break;
+            }
+            let v_name = match parse_ident(&t) {
+                Ok(id) => id,
+                Err(d) => {
+                    self.diags.push(d);
+                    self.pos += 1;
+                    continue;
+                }
+            };
+            self.pos += 1;
+            let mut fields = Vec::new();
+            let mut end_sp = v_name.span;
+            if matches!(self.peek().kind, TokKind::LParen) {
+                let lp_sp = self.peek().span;
+                self.pos += 1;
+                while !self.at_eof() && !matches!(self.peek().kind, TokKind::RParen) {
+                    let f_tok = self.peek().clone();
+                    let f_name = match parse_ident(&f_tok) {
+                        Ok(id) => id,
+                        Err(d) => {
+                            self.diags.push(d);
+                            self.pos += 1;
+                            break;
+                        }
+                    };
+                    self.pos += 1;
+                    if !matches!(self.peek().kind, TokKind::Colon) {
+                        self.diags.push(perr(
+                            "K0281",
+                            self.peek().span,
+                            format!(
+                                "`{}` alanı için `:` ile tür belirtmelisin. Örneğin `{}: tam sayı`.",
+                                f_name.text, f_name.text
+                            ),
+                        ));
+                        break;
+                    }
+                    self.pos += 1;
+                    let ty_start = self.pos;
+                    while !self.at_eof()
+                        && !matches!(self.peek().kind, TokKind::Comma | TokKind::RParen)
+                    {
+                        self.pos += 1;
+                    }
+                    let ty_slice = &self.toks[ty_start..self.pos];
+                    if ty_slice.is_empty() {
+                        self.diags.push(perr(
+                            "K0282",
+                            f_name.span,
+                            format!("`{}` alanının türünü belirtmedin.", f_name.text),
+                        ));
+                    } else {
+                        match parse_type_expr(ty_slice, f_name.span) {
+                            Ok(ty) => fields.push(RecordFieldDef {
+                                span: f_name.span.to(ty_slice.last().unwrap().span),
+                                name: f_name,
+                                ty,
+                            }),
+                            Err(d) => self.diags.push(d),
+                        }
+                    }
+                    if matches!(self.peek().kind, TokKind::Comma) {
+                        self.pos += 1;
+                    }
+                }
+                if matches!(self.peek().kind, TokKind::RParen) {
+                    end_sp = self.peek().span;
+                    self.pos += 1;
+                } else {
+                    self.diags.push(perr(
+                        "K0283",
+                        lp_sp,
+                        "Durum alanları listesini `)` ile kapatmalısın.",
+                    ));
+                }
+            }
+            variants.push(EnumVariantDef {
+                span: v_name.span.to(end_sp),
+                name: v_name,
+                fields,
+            });
+        }
+        if variants.is_empty() {
+            self.diags.push(perr(
+                "K0280",
+                open_span,
+                "Bir `durum` tanımı en az bir durum içermelidir.",
+            ));
+        }
+        variants
+    }
+
     fn parse_record_fields_block(&mut self, open_span: Span) -> Vec<RecordFieldInit> {
         let mut fields = Vec::new();
         loop {
@@ -4832,6 +5026,95 @@ impl<'a> ExprParser<'a> {
                 Ok(e)
             }
             TokKind::Word(w) => {
+                if matches!(
+                    self.t.get(self.i + 1).map(|x| &x.kind),
+                    Some(TokKind::ColonColon)
+                ) {
+                    let first_id = parse_ident(t)?;
+                    let mut idx = self.i + 2;
+                    let second_tok = self.t.get(idx).ok_or_else(|| {
+                        perr(
+                            "K0284",
+                            t.span,
+                            "`::` sonrasında durum veya tür adı yazmalısın.",
+                        )
+                    })?;
+                    let second_id = parse_ident(second_tok)?;
+                    idx += 1;
+                    let (module, enum_type, variant) =
+                        if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::ColonColon)) {
+                            let third_tok = self.t.get(idx + 1).ok_or_else(|| {
+                                perr(
+                                    "K0284",
+                                    second_id.span,
+                                    "`::` sonrasında durum adı yazmalısın.",
+                                )
+                            })?;
+                            let third_id = parse_ident(third_tok)?;
+                            idx += 2;
+                            (Some(first_id), second_id, third_id)
+                        } else {
+                            (None, first_id, second_id)
+                        };
+                    let mut end_sp = variant.span;
+                    let mut args = Vec::new();
+                    if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::LParen)) {
+                        let lp_sp = self.t[idx].span;
+                        idx += 1;
+                        self.i = idx;
+                        while let Some(cur) = self.peek() {
+                            if matches!(cur.kind, TokKind::RParen) {
+                                break;
+                            }
+                            let mut field_name = None;
+                            if matches!(cur.kind, TokKind::Word(_))
+                                && matches!(
+                                    self.t.get(self.i + 1).map(|x| &x.kind),
+                                    Some(TokKind::Colon)
+                                )
+                            {
+                                field_name = Some(parse_ident(cur)?);
+                                self.i += 2;
+                            }
+                            let val = self.cond_or(false)?;
+                            let sp = field_name
+                                .as_ref()
+                                .map(|n| n.span.to(val.span))
+                                .unwrap_or(val.span);
+                            args.push(EnumArgInit {
+                                name: field_name,
+                                value: val,
+                                span: sp,
+                            });
+                            if matches!(self.peek().map(|x| &x.kind), Some(TokKind::Comma)) {
+                                self.i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if matches!(self.peek().map(|x| &x.kind), Some(TokKind::RParen)) {
+                            end_sp = self.peek().unwrap().span;
+                            self.i += 1;
+                        } else {
+                            return Err(perr(
+                                "K0285",
+                                lp_sp,
+                                "Durum argümanlarını `)` ile kapatmalısın.",
+                            ));
+                        }
+                    } else {
+                        self.i = idx;
+                    }
+                    return Ok(mk(
+                        ExprKind::EnumInit {
+                            module,
+                            enum_type,
+                            variant,
+                            args,
+                        },
+                        t.span.to(end_sp),
+                    ));
+                }
                 let key = morph::ident_key(w);
                 if let Some(ip) = self.t.get(self.i + 1)
                     && is_kw(ip, "metin")
