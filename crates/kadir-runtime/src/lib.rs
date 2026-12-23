@@ -9,6 +9,7 @@ pub mod async_rt;
 #[cfg(feature = "db")]
 pub mod db;
 pub mod dosya;
+pub mod durum;
 pub mod game;
 pub mod gui;
 #[cfg(feature = "http-client")]
@@ -31,6 +32,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 pub use abi::*;
+use durum::{KadirDurum, durum_esit, durum_release_ic};
 use kayit::{KadirKayit, kayit_esit, kayit_release_ic};
 use liste::{KadirListe, liste_esit, liste_release_ic};
 use sozluk::{KadirSozluk, sozluk_esit, sozluk_release_ic};
@@ -138,6 +140,10 @@ pub unsafe extern "C" fn kadir_nesne_release(p: *mut c_void) {
             // SAFETY: `tur == TUR_KAYIT`.
             unsafe { kayit_release_ic(p as *mut KadirKayit) };
         }
+        TUR_DURUM => {
+            // SAFETY: `tur == TUR_DURUM`.
+            unsafe { durum_release_ic(p as *mut KadirDurum) };
+        }
         #[cfg(feature = "json")]
         crate::abi::TUR_JSON => {
             // SAFETY: `tur == TUR_JSON`.
@@ -185,6 +191,10 @@ pub unsafe extern "C" fn kadir_nesne_esit(a: *const c_void, b: *const c_void) ->
         TUR_KAYIT => {
             // SAFETY: her ikisi de `KadirKayit`.
             u8::from(unsafe { kayit_esit(a as *const KadirKayit, b as *const KadirKayit) })
+        }
+        TUR_DURUM => {
+            // SAFETY: her ikisi de `KadirDurum`.
+            u8::from(unsafe { durum_esit(a as *const KadirDurum, b as *const KadirDurum) })
         }
         #[cfg(feature = "json")]
         crate::abi::TUR_JSON => {
