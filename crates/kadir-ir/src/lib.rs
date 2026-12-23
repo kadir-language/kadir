@@ -33,13 +33,21 @@ pub enum Ty {
     HttpResp,
     /// Opak kayıt tutamacı (`KadirKayit`).
     Record(u32),
+    /// Opak durum (enum/ADT) tutamacı (`KadirDurum`).
+    Enum(u32),
 }
 
 impl Ty {
     pub fn is_heap(self) -> bool {
         matches!(
             self,
-            Ty::Str | Ty::List { .. } | Ty::Dict { .. } | Ty::Json | Ty::HttpResp | Ty::Record(_)
+            Ty::Str
+                | Ty::List { .. }
+                | Ty::Dict { .. }
+                | Ty::Json
+                | Ty::HttpResp
+                | Ty::Record(_)
+                | Ty::Enum(_)
         )
     }
 }
@@ -237,6 +245,29 @@ pub enum Inst {
         parent: Reg,
         field_idx: u32,
         child_record_id: u32,
+    },
+    EnumNew {
+        dst: Reg,
+        enum_id: u32,
+        tag: u16,
+        elem_kinds: Vec<u8>,
+    },
+    EnumSetReg {
+        dst: Reg,
+        enum_val: Reg,
+        field_idx: u32,
+        item: Reg,
+        item_ty: Ty,
+    },
+    EnumTag {
+        dst: Reg,
+        enum_val: Reg,
+    },
+    EnumField {
+        dst: Reg,
+        enum_val: Reg,
+        field_idx: u32,
+        field_ty: Ty,
     },
     DictNew {
         dst: Reg,
@@ -741,6 +772,7 @@ impl fmt::Display for Ty {
             Ty::Json => f.write_str("json"),
             Ty::HttpResp => f.write_str("http_cevap"),
             Ty::Record(id) => write!(f, "kayıt({id})"),
+            Ty::Enum(id) => write!(f, "durum({id})"),
         }
     }
 }
@@ -859,6 +891,26 @@ fn fmt_inst(i: &Inst) -> String {
             field_idx,
             ..
         } => format!("r{} = kayıt_alt_aç r{}.{field_idx}", dst.0, parent.0),
+        EnumNew {
+            dst, enum_id, tag, ..
+        } => format!("r{} = yeni_durum({enum_id}, #{tag})", dst.0),
+        EnumSetReg {
+            dst,
+            enum_val,
+            field_idx,
+            item,
+            ..
+        } => format!(
+            "r{} = durum_yaz r{}.{field_idx}, r{}",
+            dst.0, enum_val.0, item.0
+        ),
+        EnumTag { dst, enum_val } => format!("r{} = durum_etiketi r{}", dst.0, enum_val.0),
+        EnumField {
+            dst,
+            enum_val,
+            field_idx,
+            ..
+        } => format!("r{} = durum_al r{}.{field_idx}", dst.0, enum_val.0),
         DictNew {
             dst,
             key_kind,
