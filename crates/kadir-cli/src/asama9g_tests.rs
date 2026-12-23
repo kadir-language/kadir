@@ -50,7 +50,7 @@ fn tar_ustar(yol: &[u8], typeflag: u8, icerik: &[u8]) -> Vec<u8> {
     out
 }
 
-fn paket_targz_olustur(
+pub(crate) fn paket_targz_olustur(
     tmp: &Path,
     ad: &str,
     kimlik: &str,
@@ -83,16 +83,16 @@ fn paket_targz_olustur(
     (gz, arsiv_sha, tree_sha)
 }
 
-struct TestSunucusu {
-    temel_url: String,
-    ca_pem: Vec<u8>,
+pub(crate) struct TestSunucusu {
+    pub(crate) temel_url: String,
+    pub(crate) ca_pem: Vec<u8>,
     durdur: tokio::sync::oneshot::Sender<()>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl TestSunucusu {
     #[allow(deprecated)]
-    fn baslat(tmp: &Path, tag: &str, yanitlar: HashMap<String, (u16, Vec<u8>)>) -> Self {
+    pub(crate) fn baslat(tmp: &Path, tag: &str, yanitlar: HashMap<String, (u16, Vec<u8>)>) -> Self {
         let cert_dir = tmp.join(format!("tls_{tag}"));
         std::fs::create_dir_all(&cert_dir).unwrap();
         let (ca_pem, certs, key) = self_signed_cert_uret(&cert_dir, "DNS:localhost", tag);
@@ -158,7 +158,7 @@ impl TestSunucusu {
         }
     }
 
-    fn kapat(mut self) {
+    pub(crate) fn kapat(mut self) {
         let _ = self.durdur.send(());
         if let Some(h) = self.handle.take() {
             let _ = h.join();
