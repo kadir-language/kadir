@@ -1,0 +1,284 @@
+---
+interface Props {
+  lang: 'en' | 'tr';
+}
+
+const { lang } = Astro.props;
+const isTr = lang === 'tr';
+
+const title = isTr
+  ? 'KADİR Programlama Dili'
+  : 'KADIR Programming Language';
+const tagline = isTr
+  ? 'Türkçe düşün. Doğal yaz. Yerel makine kodu üret.'
+  : 'Think in Turkish. Write naturally. Compile to native machine code.';
+const docsHref = isTr ? '/tr/docs/getting-started/' : '/docs/getting-started/';
+const docsLabel = isTr ? 'Dokümantasyon' : 'Documentation';
+const overviewHref = isTr ? '/tr/overview/' : '/overview/';
+const overviewLabel = isTr ? 'Tanıtım' : 'Overview';
+const skipLabel = isTr ? 'Geç' : 'Skip';
+const switchHref = isTr ? '/' : '/tr/';
+const switchLabel = isTr ? 'English' : 'Türkçe';
+const canonical = isTr
+  ? 'https://kadir-language.github.io/tr/'
+  : 'https://kadir-language.github.io/';
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={tagline} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="en" href="https://kadir-language.github.io/" />
+    <link rel="alternate" hreflang="tr" href="https://kadir-language.github.io/tr/" />
+    <link rel="alternate" hreflang="x-default" href="https://kadir-language.github.io/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={tagline} />
+    <meta property="og:image" content="https://kadir-language.github.io/og-image.svg" />
+    <meta name="theme-color" content="#050507" />
+    <style>
+      html, body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #050507;
+        color: #fff;
+        font-family: Ubuntu, "Segoe UI", system-ui, sans-serif;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        display: block;
+      }
+      .top-controls {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        z-index: 10;
+        display: flex;
+        gap: 8px;
+      }
+      .ctrl-btn {
+        background: #0f1014;
+        color: #d4d4d8;
+        border: 1px solid rgba(245, 196, 0, 0.28);
+        border-radius: 8px;
+        padding: 7px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        font-family: inherit;
+        transition: border-color 0.2s, color 0.2s;
+      }
+      .ctrl-btn:hover {
+        border-color: #f5c400;
+        color: #f5c400;
+      }
+      .on #skipBtn {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .end {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 8vh;
+        text-align: center;
+        padding: 0 20px;
+        opacity: 0;
+        transform: translateY(20px);
+        transition: 0.9s;
+        visibility: hidden;
+        z-index: 5;
+      }
+      .on .end {
+        opacity: 1;
+        transform: none;
+        visibility: visible;
+      }
+      h1 {
+        font-size: clamp(22px, 4vw, 30px);
+        color: #f5c400;
+        margin: 0 0 8px;
+      }
+      p {
+        color: #a2a2aa;
+        margin: 0 0 20px;
+        font-size: clamp(14px, 2.2vw, 17px);
+      }
+      .actions {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        align-items: center;
+        justify-content: center;
+      }
+      .primary-btn {
+        display: inline-block;
+        background: #f5c400;
+        color: #050507;
+        padding: 14px 30px;
+        border-radius: 12px;
+        font-weight: 700;
+        text-decoration: none;
+        transition: background 0.2s, transform 0.2s;
+      }
+      .primary-btn:hover {
+        background: #ffd60a;
+        transform: translateY(-2px);
+      }
+      .overview-link {
+        color: #a2a2aa;
+        font-size: 15px;
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 4px;
+        padding: 8px 10px;
+      }
+      .overview-link:hover {
+        color: #f5c400;
+      }
+      a:focus-visible, button:focus-visible {
+        outline: 3px solid #fff;
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas aria-hidden="true"></canvas>
+    <div class="top-controls">
+      <button type="button" id="skipBtn" class="ctrl-btn">{skipLabel}</button>
+      <a href={switchHref} class="ctrl-btn">{switchLabel}</a>
+    </div>
+    <div class="end">
+      <h1>{title}</h1>
+      <p>{tagline}</p>
+      <div class="actions">
+        <a href={docsHref} class="primary-btn">{docsLabel}</a>
+        <a href={overviewHref} class="overview-link">{overviewLabel}</a>
+      </div>
+    </div>
+    <script>
+      const c = document.querySelector('canvas');
+      const x = c.getContext('2d');
+      const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
+      const scenes = ['düşün', 'yaz', 'derle', 'KADIR'];
+      const letters = 'düşünyazderleçğıö';
+      let W = 0, H = 0, P = [], scene = still ? 3 : 0, t0 = performance.now(), m = { x: -999, y: -999 };
+
+      function shape() {
+        const o = document.createElement('canvas');
+        o.width = W;
+        o.height = H;
+        const g = o.getContext('2d');
+        const w = scenes[scene];
+        g.font = '700 100px Ubuntu,sans-serif';
+        const size = Math.min((W * 0.86) / g.measureText(w).width * 100, H * 0.36);
+        g.font = `700 ${size}px Ubuntu,sans-serif`;
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(w, W / 2, H * 0.4);
+        const d = g.getImageData(0, 0, W, H).data;
+        const step = Math.max(6, Math.round(size / 26));
+        const pts = [];
+        for (let y = 0; y < H; y += step) {
+          for (let i = 0; i < W; i += step) {
+            if (d[(y * W + i) * 4 + 3] > 128) pts.push([i, y]);
+          }
+        }
+        pts.sort(() => Math.random() - 0.5);
+        while (P.length < pts.length) {
+          P.push({
+            x: Math.random() * W,
+            y: Math.random() * H,
+            vx: 0,
+            vy: 0,
+            l: letters[P.length % letters.length],
+            b: Math.random() < 0.5 ? '0' : '1',
+          });
+        }
+        P.forEach((p, i) => {
+          const q = pts[i];
+          p.free = !q;
+          p.tx = q ? q[0] : Math.random() * W;
+          p.ty = q ? q[1] : Math.random() * H;
+          p.s = step + 3;
+        });
+        document.body.classList.toggle('on', scene === 3);
+      }
+
+      function size() {
+        W = c.width = innerWidth;
+        H = c.height = innerHeight;
+        shape();
+        if (still) {
+          P.forEach((p) => { p.x = p.tx; p.y = p.ty; });
+          draw();
+        }
+      }
+
+      function draw() {
+        x.clearRect(0, 0, W, H);
+        x.textAlign = 'center';
+        for (const p of P) {
+          x.globalAlpha = p.free ? 0.12 : 1;
+          x.fillStyle = scene < 2 ? '#fff' : '#f5c400';
+          x.font = `700 ${p.s}px monospace`;
+          x.fillText(scene < 2 ? p.l : p.b, p.x, p.y);
+        }
+      }
+
+      function loop(now) {
+        if (scene < 3 && now - t0 > 2200) {
+          scene++;
+          t0 = now;
+          shape();
+        }
+        for (const p of P) {
+          const dx = p.x - m.x;
+          const dy = p.y - m.y;
+          const r = Math.hypot(dx, dy);
+          if (r < 90 && r > 0) {
+            p.vx += (dx / r) * 3;
+            p.vy += (dy / r) * 3;
+          }
+          p.vx = (p.vx + (p.tx - p.x) * 0.012) * 0.86;
+          p.vy = (p.vy + (p.ty - p.y) * 0.012) * 0.86;
+          p.x += p.vx;
+          p.y += p.vy;
+          if (Math.random() < 0.004) p.b = p.b === '0' ? '1' : '0';
+        }
+        draw();
+        requestAnimationFrame(loop);
+      }
+
+      document.getElementById('skipBtn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (scene < 3) {
+          scene = 3;
+          shape();
+        }
+      });
+
+      addEventListener('pointermove', (e) => { m.x = e.clientX; m.y = e.clientY; });
+      addEventListener('pointerleave', () => { m.x = m.y = -999; });
+      addEventListener('click', (e) => {
+        const target = e.target;
+        if (target instanceof Element && !target.closest('a, button') && scene === 3) {
+          scene = 0;
+          t0 = performance.now();
+          shape();
+        }
+      });
+      addEventListener('resize', size);
+      size();
+      if (!still) requestAnimationFrame(loop);
+    </script>
+  </body>
+</html>
