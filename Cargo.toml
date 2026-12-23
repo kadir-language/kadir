@@ -34,7 +34,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 axum = "0.8"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 wasm-encoder = "0.244"
 wasmparser = "0.244"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
