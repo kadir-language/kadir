@@ -16,19 +16,23 @@ Her özellik 7 başlıkla anlatılır: **Örnek · Kesin anlam · Alternatifler 
 - Ek alan değişkenler **kesme işaretsiz** yazılır (`listeye`), sayılar ve özel adlar **kesmeyle** (`18'den`, `Ankara'dan`).
 
 ---
-## 1. Değişken tanımlama ve güncelleme ✅ (ONAYLI: D-02 revize)
+## 1. Değişken tanımlama ve güncelleme ✅ (ONAYLI: D-02 revize + Aşama 12A)
 **Örnek**
 ```text
-yaş 20 olsun.
-yaş artık 21 olsun.
+sabit pi 3.14159 olsun.
+değişken yaş 20 olsun.
+artık yaş 21 olsun.
+yaş artık 22 olsun.
 bakiye artık bakiye + 500 olsun.
 ```
 **Kesin anlam (iki ayrı fiil, iki ayrı iş):**
-- `AD [,] İFADE olsun.` — **yalnızca yeni** değişken yaratır. `AD` görünür kapsamda (bu blok veya dış bloklar/iş dışında) zaten varsa **HATA**: "`yaş` zaten var. Değerini değiştirmek istiyorsan `yaş artık 21 olsun.` yaz."
-- `AD [,] artık İFADE olsun.` — **yalnızca güncelleme**. `AD` tanımlı değilse **HATA**: "`yaaş` diye bir değişken bulamadım. Yeni değişken için `yaaş 21 olsun.` yaz; var olanı güncellemek için adı kontrol et. Benzer: `yaş`." (yakın ad önerisi)
+- `[değişken] AD [,] İFADE olsun.` — **değiştirilebilir yeni değişken** yaratır (eski `AD İFADE olsun.` biçimi geriye dönük uyumludur). `AD` görünür kapsamda zaten varsa **HATA** (`K0303`).
+- `sabit AD [,] İFADE olsun.` — **yeniden atanamayan ve mutasyona kapalı bağ** yaratır (çalışma zamanında hesaplanan değerler de `sabit` olabilir). Sabit bir ada `artık`, `artır`/`azalt`, liste/sözlük/kayıt mutasyonu uygulanması **HATA**dır (`K0365`).
+- `AD [,] artık İFADE olsun.` veya `artık AD [,] İFADE olsun.` — **yalnızca güncelleme**. `AD` tanımlı değilse **HATA**.
 - Yazım hatası artık **asla** sessizce yeni değişken yaratmaz; uyarı değil hata.
 - Güncellenen değerin türü, değişkenin türüyle aynı olmalı (tam→ondalık örtük genişleme yok; sabitlenen tür değişmez).
 - **Gölgeleme yok:** iç blokta, dış bir bloktaki adla `olsun` hata. Blok sonunda iç bloğun yeni değişkenleri yok olur; aynı ad sonradan yeniden tanımlanabilir.
+- **COW koruması:** `sabit` bağdan başka bir değişkene atama yapıldığında RC+COW değer semantiği sayesinde kopya üzerindeki mutasyonlar sabit bağı etkilemez.
 **Reddedilenler:** `yaş = 20.` · `yaş 20 olur.` · `yaş olsun 20.` · eski biçim `yaş 21 olsun.` (güncelleme için).
 **Arka plan:** Sembol tablosuna bağlama, yerel yuva ayırma, ilk atamada tip sabitleme.
 
