@@ -17,6 +17,24 @@ Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten g
 - **Aşama 6 (Masaüstü, mobil, yaşam döngüsü ve çapraz hedefler):** ✅ Tamamlandı (6A–6G: 5 hedef nesne üretimi, `egui`/`eframe` C ABI GUI, yaşam döngüsü olayları, Android/iOS kabuk şablonları ve `kadir paketle`; platform SDK kısıtlamaları [PLATFORM-TARGETS.md](docs/PLATFORM-TARGETS.md) içinde belgeli).
 - **Aşama 7 (Oyun geliştirme altyapısı):** ✅ Tamamlandı (7A–7G: Game Runtime, 2D grafik/sprite, `geçen_süre` tabanlı oyun döngüsü, gerçek pencere + headless doğrulama, klavye/fare girişi, AABB/daire çarpışma, ses ve oynanabilir ilk 2D oyun `examples/oyun_ilk.ak`; `raylib` prototip ve Godot GDExtension canlı editör doğrulaması bekliyor).
 - **Aşama 8 (Kullanıcı tanımlı türler, kayıtlar ve modüller):** ✅ Tamamlandı (8A–8G: `tür tanımla`, kayıt oluşturma, Türkçe iyelik/hâl eki çözümleme, iç içe kayıtlar ve RC+COW, yapısal eşitlik, `kütüphanesini kullan.` / `dışarıya aç.`, çok dosyalı derleme, döngü/güvenlik/çakışma denetimi ve native ELF doğrulama).
+- **Aşama 9 (Paket yöneticisi ve harici kütüphaneler):** ✅ Tamamlandı (9A–9G: `kadir.toml` / `kadir.lock`, deterministik SemVer 2.0 çözücü, güvenli `.tar.gz` önbellek + `kadir-tree-v1`, HTTPS + `Ed25519` imzalı indeks ve replay koruması, TOCTOU-güvenli paket modülü yükleme, çökme kurtarmalı işlem günlüğü ve `kadir paket` CLI iş akışları; çevrimiçi akışlar yerel TLS 1.3 test deposuyla doğrulandı).
+- **Aşama 10 (Genel stabilizasyon, güvenlik denetimi ve 0.1.0 hazırlığı):** ⏳ Devam ediyor.
+
+## Paket Yöneticisi (`kadir paket`)
+- `kadir paket ekle <paket> [@sürüm] [--onayla]` — İmzalı indeksten paketi çözer, güvenlik uyarısı sonrası onay alır ve kurar.
+- `kadir paket kur [--cevrimdisi]` — `kadir.lock` (yoksa `kadir.toml`) üzerinden paketleri doğrular/kurar; `--cevrimdisi` ağa çıkmaz.
+- `kadir paket kaldır <paket>` — Doğrudan bağımlılığı kaldırır, grafiği günceller.
+- `kadir paket güncelle [paket]` — Aralıklar içinde uyumlu yeni sürümleri günceller.
+- `kadir paket listele` — Doğrudan ve geçişli bağımlılık ağacını çevrimdışı gösterir.
+- `kadir paket bilgi <paket> [--agdan]` — Paket metadata, özet ve önbellek durumunu gösterir.
+- `kadir paket denetle [--agdan]` — Manifest, kilit, imza, replay, `agac_sha256` ve modül bütünlüğünü denetler.
+- `kadir paket temizle [--yas <gün>] [--tumu] [--onayla]` — Varsayılan olarak yalnızca bozuk/yarım kalmış geçici önbellek girdilerini temizler; doğrulanmış paketleri diğer projeleri korumak için silmez.
+
+> **Önemli Not (Üretim Deposu):** Gerçek üretim paketi deposu (`paket.kadir-lang.org`) ve üretim `Ed25519` güven kökü henüz bulunmamaktadır. Bu nedenle varsayılan üretim güven kökü boş ve kapalı (`fail-closed`) tutulur; çevrimiçi paket akışları yerel TLS 1.3 test deposuyla doğrulanmıştır.
+
+## Platform Desteği (0.1.0 Hedefi)
+- **Resmî doğrulanan hedef:** Linux x86-64 (gerçek ELF çalıştırılabilir üretimi, çalıştırma ve `KADIR_LEAK_CHECK=1` bellek doğrulaması).
+- **Deneysel / yalnızca nesne dosyası ve şablon üretimi:** Windows (`COFF`), macOS (`Mach-O`), Android (`ARM64` nesne + proje şablonu), iOS (`ARM64` nesne + Xcode şablonu) ve WebAssembly. Bu hedeflerde gerçek uygulama paketleme veya cihaz üstü çalıştırma henüz doğrulanmamıştır.
 
 ## Kullanım
 ```bash
@@ -33,7 +51,7 @@ cargo build --workspace
 - `crates/kadir-ir` — Hedefe bağımsız, tipli ara temsil (KADİR IR) ve doğrulayıcı
 - `crates/kadir-codegen` — `Backend` trait'i ve Cranelift arka ucu
 - `crates/kadir-runtime` — C ABI (`#[unsafe(no_mangle)]`) çalışma zamanı kitaplığı (`libkadir_runtime.a`)
-- `crates/kadir-cli` — `kadir` komut satırı derleyicisi (`kadir` REPL, `derle`, `çalıştır`, `denetle`, `ir`, `asm`, `yeni`, `test`, `biçimle`, `bilgi`)
+- `crates/kadir-cli` — `kadir` komut satırı derleyicisi (`kadir` REPL, `derle`, `çalıştır`, `denetle`, `ir`, `asm`, `yeni`, `paket`, `paketle`, `test`, `biçimle`, `bilgi`)
 - `examples/` — Örnek `.ak` programları
 - `docs/` — Dil kılavuzu, gramer ve mimari belgeler
 
