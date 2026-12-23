@@ -1,0 +1,88 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "kadir",
+  "scopeName": "source.kadir",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#booleans" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.number-sign.kadir",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.kadir",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.kadir",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.line.kadir",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.kadir" } },
+              "endCaptures": { "0": { "name": "punctuation.section.embedded.end.kadir" } },
+              "patterns": [
+                { "name": "variable.other.kadir", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.kadir",
+          "match": "\\b[0-9]+(\\.[0-9]+)?\\b"
+        }
+      ]
+    },
+    "booleans": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.kadir",
+          "match": "(?<![\\p{L}_])(doğru|yanlış|yok)(?![\\p{L}_])"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.kadir",
+          "match": "(?<![\\p{L}_])(öyleyse|değilse|tamamdır|kere|şunu|yap|olduğu|sürece|döngüden|çık|sonrakine|geç|dene|bir|hata|çıkarsa|geri|ver)(?![\\p{L}_])"
+        },
+        {
+          "name": "keyword.declaration.kadir",
+          "match": "(?<![\\p{L}_])(olsun|artık|diye|iş|oluştur|al|tür|tanımla|türünde|olarak|aklında|tut|kütüphanesini|kullan|dışarıya|aç)(?![\\p{L}_])"
+        },
+        {
+          "name": "support.function.builtin.kadir",
+          "match": "(?<![\\p{L}_])(de|sor|artır|azalt|işini|ile|sonucu|üzerinde|bağlan|çalıştır|sorgula|kapat|ekle|çıkar|sırala|boşalt|boş|liste|sözlük|mı|mi|mu|mü)(?![\\p{L}_])"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.kadir",
+          "match": "(//|[+\\-*/%])"
+        }
+      ]
+    }
+  }
+}
