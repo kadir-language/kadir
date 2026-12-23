@@ -274,31 +274,98 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
 
 static LINK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+struct GeciciDosyaGuard(Option<PathBuf>);
+
+impl GeciciDosyaGuard {
+    fn disarms(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GeciciDosyaGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn benzersiz_dosya_olustur_ve_yaz(
+    dir: &Path,
+    onek: &str,
+    uzanti: &str,
+    icerik: &[u8],
+) -> Result<(PathBuf, GeciciDosyaGuard), String> {
+    use std::io::Write;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = LINK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let yol = dir.join(format!("{onek}_{pid}_{nanos}_{seq}.{uzanti}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&yol)
+        {
+            Ok(mut f) => {
+                let guard = GeciciDosyaGuard(Some(yol.clone()));
+                if !icerik.is_empty() {
+                    f.write_all(icerik).and_then(|()| f.flush()).map_err(|e| {
+                        format!("Geçici dosya yazılamadı (`{}`): {e}", yol.display())
+                    })?;
+                }
+                return Ok((yol, guard));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Geçici dosya oluşturulamadı (`{}`): {e}",
+                    yol.display()
+                ));
+            }
+        }
+    }
+    Err("Benzersiz geçici dosya adı oluşturulamadı.".into())
+}
+
 pub fn link_executable(obj_bytes: &[u8], out_path: &Path) -> Result<(), String> {
     let rt_lib = find_runtime_lib()?;
     let tmp_dir = std::env::temp_dir();
-    let pid = std::process::id();
-    let seq = LINK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let obj_path = tmp_dir.join(format!("kadir_{pid}_{seq}.o"));
-    std::fs::write(&obj_path, obj_bytes)
-        .map_err(|e| format!("Geçici nesne dosyası yazılamadı: {e}"))?;
+    let (obj_path, _obj_guard) =
+        benzersiz_dosya_olustur_ve_yaz(&tmp_dir, "kadir_obj", "o", obj_bytes)?;
+
+    let out_dir = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let (tmp_out_path, mut tmp_out_guard) =
+        benzersiz_dosya_olustur_ve_yaz(out_dir, ".kadir_elf_tmp", "out", &[])?;
 
     let status = Command::new("cc")
         .arg(&obj_path)
         .arg(&rt_lib)
         .arg("-o")
-        .arg(out_path)
+        .arg(&tmp_out_path)
         .arg("-lm")
         .arg("-lpthread")
         .arg("-ldl")
-        .status();
+        .status()
+        .map_err(|e| format!("Bağlayıcı (`cc`) çalıştırılamadı: {e}"))?;
 
-    let _ = std::fs::remove_file(&obj_path);
-
-    let status = status.map_err(|e| format!("Bağlayıcı (`cc`) çalıştırılamadı: {e}"))?;
     if !status.success() {
         return Err(format!("Bağlayıcı (`cc`) hata koduyla çıktı: {status}"));
     }
+
+    std::fs::rename(&tmp_out_path, out_path).map_err(|e| {
+        format!(
+            "Üretilen çalıştırılabilir dosya taşınamadı (`{}`): {e}",
+            out_path.display()
+        )
+    })?;
+    tmp_out_guard.disarms();
     Ok(())
 }
 
@@ -355,13 +422,15 @@ fn cmd_asm(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let tmp = std::env::temp_dir().join(format!("kadir_asm_{}.o", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, &obj) {
-        eprintln!("Geçici dosya yazılamadı: {e}");
-        return ExitCode::from(2);
-    }
+    let (tmp, _guard) =
+        match benzersiz_dosya_olustur_ve_yaz(&std::env::temp_dir(), "kadir_asm", "o", &obj) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        };
     let out = Command::new("objdump").arg("-d").arg(&tmp).status();
-    let _ = std::fs::remove_file(&tmp);
     match out {
         Ok(s) if s.success() => ExitCode::SUCCESS,
         _ => {
