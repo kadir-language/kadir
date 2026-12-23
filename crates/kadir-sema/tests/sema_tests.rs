@@ -263,3 +263,101 @@ tamamdır.
         "K0365",
     );
 }
+
+#[test]
+fn asama12b_enum_ve_adt() {
+    // Olumlu: parametresiz, tek/çok alanlı, karma türler, iç içe enum, kayıt+enum, koleksiyon ve fonksiyon
+    let ok_src = r#"
+durum Renk:
+    Kırmızı
+    Yeşil
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+    Dikdörtgen(genişlik: ondalıklı sayı, yükseklik: ondalıklı sayı)
+    Renkli(renk: Renk, etiket: metin)
+tamamdır.
+
+çizim diye bir tür tanımla:
+    ad metin türünde olsun.
+    şekil Şekil türünde olsun.
+tamamdır.
+
+s1 Şekil::Daire(yarıçap: 2.5) olsun.
+s2 Şekil::Dikdörtgen(3.0, 4.0) olsun.
+s3 Şekil::Nokta olsun.
+s4 diye bir Şekil'in Renkli durumunu oluştur:
+    renk'i Renk::Rgb(r: 255, g: 128, b: 0) olsun.
+    etiket'i "güneş" olsun.
+tamamdır.
+s5 diye bir Şekil'in Nokta durumunu oluştur.
+
+c1_tmp diye bir çizim oluştur:
+    adı "test" olsun.
+    şekili s1 olsun.
+tamamdır.
+sabit c1 c1_tmp olsun.
+
+şekiller [s1, s2, s3] olsun.
+sözlük boş sözlük olsun.
+sözlük["bir"] s1 olsun.
+
+d2 Şekil::Daire(yarıçap: 2.5) olsun.
+s1 d2'ye eşit mi? öyleyse:
+    "eşit" de.
+tamamdır.
+
+kimlik diye bir iş oluştur: x sayıyı al.
+    x sonucunu geri ver.
+tamamdır.
+kimlik işini s4 ile yap, sonucu s6 olarak aklında tut.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let parsed = kadir_syntax::parse(&sm.text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let checked = kadir_sema::check(&parsed.program, &sm);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+
+    // Olumsuz: yinelemeli durum adı (K0350)
+    sema_err(
+        "durum A:\n    X\ntamamdır.\ndurum A:\n    Y\ntamamdır.",
+        "K0350",
+    );
+    // Olumsuz: yinelemeli varyant adı (K0371)
+    sema_err("durum A:\n    X\n    X\ntamamdır.", "K0371");
+    // Olumsuz: yinelemeli alan adı (K0351)
+    sema_err(
+        "durum A:\n    X(a: tam sayı, a: tam sayı)\ntamamdır.",
+        "K0351",
+    );
+    // Olumsuz: tanımsız durum (K0372)
+    sema_err("x Bilinmeyen::Bir olsun.", "K0372");
+    // Olumsuz: tanımsız varyant (K0373)
+    sema_err("durum A:\n    X\ntamamdır.\nx A::Y olsun.", "K0373");
+    // Olumsuz: eksik alan (K0359)
+    sema_err(
+        "durum A:\n    X(a: tam sayı, b: metin)\ntamamdır.\nx A::X(a: 1) olsun.",
+        "K0359",
+    );
+    // Olumsuz: fazla alan (K0357)
+    sema_err(
+        "durum A:\n    X(a: tam sayı)\ntamamdır.\nx A::X(a: 1, b: 2) olsun.",
+        "K0357",
+    );
+    // Olumsuz: yinelenen alan (K0358)
+    sema_err(
+        "durum A:\n    X(a: tam sayı)\ntamamdır.\nx A::X(a: 1, a: 2) olsun.",
+        "K0358",
+    );
+    // Olumsuz: tür uyuşmazlığı (K0355)
+    sema_err(
+        "durum A:\n    X(a: tam sayı)\ntamamdır.\nx A::X(a: \"metin\") olsun.",
+        "K0355",
+    );
+    // Olumsuz: boş durum tanımı (ayrıştırma hatası)
+    let bos = kadir_syntax::parse("durum Boş:\ntamamdır.");
+    assert!(!bos.diagnostics.is_empty());
+}
