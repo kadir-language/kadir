@@ -20,7 +20,7 @@ fn elem_info(t: &STy) -> (u8, u8) {
         STy::HttpResp => (3, 7),
         STy::WsConn => (0, 0),
         STy::DbConn => (0, 0),
-        STy::Kayit(_) => (3, 8),
+        STy::Kayit(_) | STy::Enum(_) => (3, 8),
         STy::Bilinmeyen | STy::Hata => unreachable!("belirsiz/hatalı tür IR'a indirgenmez"),
     }
 }
@@ -53,6 +53,7 @@ fn ir_ty(t: &STy) -> Ty {
         STy::WsConn => Ty::I64,
         STy::DbConn => Ty::I64,
         STy::Kayit(id) => Ty::Record(*id),
+        STy::Enum(id) => Ty::Enum(*id),
         STy::Bilinmeyen | STy::Hata => unreachable!("hatalı program IR'a indirgenmez"),
     }
 }
@@ -2230,6 +2231,37 @@ impl<'a> Lower<'a> {
                     self.emit(Inst::RecordSetReg {
                         dst: next,
                         rec: cur,
+                        field_idx: idx as u32,
+                        item: vr,
+                        item_ty: fty,
+                    });
+                    self.release_if_heap(vr, fty);
+                    cur = next;
+                }
+                cur
+            }
+            TExprKind::EnumNew {
+                enum_id,
+                tag,
+                field_types,
+                values,
+            } => {
+                let elem_kinds: Vec<u8> = field_types.iter().map(|t| elem_info(t).0).collect();
+                let ety = Ty::Enum(*enum_id);
+                let mut cur = self.reg(ety);
+                self.emit(Inst::EnumNew {
+                    dst: cur,
+                    enum_id: *enum_id,
+                    tag: *tag,
+                    elem_kinds,
+                });
+                for (idx, val) in values.iter().enumerate() {
+                    let vr = self.expr(val);
+                    let fty = ir_ty(&field_types[idx]);
+                    let next = self.reg(ety);
+                    self.emit(Inst::EnumSetReg {
+                        dst: next,
+                        enum_val: cur,
                         field_idx: idx as u32,
                         item: vr,
                         item_ty: fty,
