@@ -1,0 +1,59 @@
+name: Deploy KADIR Website to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'README.tr.md'
+      - 'CHANGELOG.md'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-kadir-website
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Build Astro + Starlight site
+        working-directory: site
+        run: npm run build
+
+      - name: Verify built output
+        run: |
+          test -f site/dist/index.html
+          test -f site/dist/tr/index.html
+          test -f site/dist/docs/getting-started/index.html
+          test -f site/dist/tr/docs/getting-started/index.html
+          test -f site/dist/404.html
+
+      - name: Deploy to kadir-language.github.io
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          personal_token: ${{ secrets.PAGES_DEPLOY_TOKEN }}
+          external_repository: kadir-language/kadir-language.github.io
+          publish_branch: main
+          publish_dir: ./site/dist
+          commit_message: "deploy kadir website from ${{ github.sha }}"
