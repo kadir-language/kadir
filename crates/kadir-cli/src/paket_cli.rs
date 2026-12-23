@@ -1418,7 +1418,12 @@ fn cmd_temizle(args: &[String], baglam: &PaketCliBaglam) -> Result<String, Strin
         } else {
             std::fs::remove_file(g)
         };
-        res.map_err(|e| format!("Geçici önbellek girdisi silinemedi (`{}`): {e}", g.display()))?;
+        res.map_err(|e| {
+            format!(
+                "Geçici önbellek girdisi silinemedi (`{}`): {e}",
+                g.display()
+            )
+        })?;
         silinen += 1;
     }
     for (k, s, yol) in &paket_adaylar {
