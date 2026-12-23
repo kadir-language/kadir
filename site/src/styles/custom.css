@@ -1,34 +1,124 @@
-/* KADIR Black & Yellow Starlight Theme */
+/* KADIR Black & Yellow Starlight Documentation Theme */
 :root,
 :root[data-theme='dark'],
 :root[data-theme='light'] {
+  --sl-font: Ubuntu, "Segoe UI", system-ui, sans-serif;
   --sl-color-bg: #050507;
-  --sl-color-bg-nav: #090a0d;
-  --sl-color-bg-sidebar: #090a0d;
-  --sl-color-bg-inline-code: #14161c;
+  --sl-color-bg-nav: #0f1014;
+  --sl-color-bg-sidebar: #0f1014;
+  --sl-color-bg-inline-code: #0f1014;
   --sl-color-hairline-light: rgba(245, 196, 0, 0.16);
   --sl-color-hairline: rgba(255, 255, 255, 0.1);
-  --sl-color-text: #e6e7eb;
+  --sl-color-text: #d4d4d8;
   --sl-color-text-accent: #f5c400;
+  --sl-color-black: #050507;
   --sl-color-white: #ffffff;
   --sl-color-gray-1: #e4e4e7;
-  --sl-color-gray-2: #b4b6be;
-  --sl-color-gray-3: #8c8f99;
-  --sl-color-gray-4: #4b4e57;
+  --sl-color-gray-2: #d4d4d8;
+  --sl-color-gray-3: #a2a2aa;
+  --sl-color-gray-4: #52525b;
   --sl-color-gray-5: #1f2229;
-  --sl-color-gray-6: #111318;
-  --sl-color-accent-low: rgba(245, 196, 0, 0.12);
+  --sl-color-gray-6: #0f1014;
+  --sl-color-gray-7: #050507;
+  --sl-color-accent-low: rgba(245, 196, 0, 0.1);
   --sl-color-accent: #f5c400;
   --sl-color-accent-high: #ffd60a;
+}
+
+/* Headings white, generous spacing, 75ch line length, 1.7 line-height */
+.sl-markdown-content {
+  max-width: 75ch;
+  line-height: 1.7;
+  color: #d4d4d8;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3,
+.sl-markdown-content h4 {
+  color: #ffffff;
+  margin-top: 2.1em;
+  margin-bottom: 0.7em;
+}
+
+.sl-markdown-content a {
+  color: #f5c400;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .sl-markdown-content a:hover {
   color: #ffd60a;
 }
 
-.sl-markdown-content pre,
+/* Left sidebar active item: yellow left bar + subtle yellow background */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover {
+  background: rgba(245, 196, 0, 0.1) !important;
+  color: #f5c400 !important;
+  border-left: 3px solid #f5c400;
+  border-radius: 0 6px 6px 0;
+}
+
+/* Right TOC active heading in yellow */
+starlight-toc a[aria-current='true'],
+mobile-starlight-toc a[aria-current='true'] {
+  color: #f5c400 !important;
+  font-weight: 700;
+}
+
+/* Code blocks: #0f1014 background, thin yellow top border, horizontal scroll on mobile */
 .expressive-code .frame {
-  border-color: rgba(245, 196, 0, 0.2) !important;
+  background: #0f1014 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-top: 2px solid #f5c400 !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+}
+
+.expressive-code pre {
+  background: #0f1014 !important;
+  overflow-x: auto !important;
+}
+
+.expressive-code pre code {
+  counter-reset: ec-line;
+}
+
+.expressive-code .ec-line .code::before {
+  counter-increment: ec-line;
+  content: counter(ec-line);
+  display: inline-block;
+  width: 2ch;
+  margin-right: 1.25ch;
+  text-align: right;
+  color: #52525b;
+  user-select: none;
+}
+
+/* Search button, mobile menu & TOC buttons dark background */
+site-search button[data-open-modal],
+starlight-menu-button button,
+mobile-starlight-toc summary {
+  background: #0f1014 !important;
+  color: #f4f4f6 !important;
+  border-color: rgba(245, 196, 0, 0.28) !important;
+}
+
+/* Large Previous / Next cards */
+.pagination-links a {
+  background: #0f1014 !important;
+  border: 1px solid rgba(245, 196, 0, 0.22) !important;
+  border-radius: 12px !important;
+  padding: 1.15rem 1.25rem !important;
+}
+
+.pagination-links a:hover {
+  border-color: #f5c400 !important;
+}
+
+.pagination-links .link-title {
+  color: #ffffff !important;
 }
 
 /* Hide redundant theme toggle (KADIR uses official black & yellow identity) */
@@ -36,7 +126,7 @@ starlight-theme-select {
   display: none !important;
 }
 
-/* Fix Pagefind search modal contrast on dark theme */
+/* Preserve Pagefind search modal contrast on dark theme */
 dialog[aria-label],
 #starlight__search,
 .pagefind-ui {
@@ -53,6 +143,12 @@ dialog[aria-label],
   border-color: rgba(245, 196, 0, 0.35) !important;
 }
 
+#starlight__search .pagefind-ui__result,
+#starlight__search .pagefind-ui__result-nested {
+  background: #0f1014 !important;
+  border-color: rgba(245, 196, 0, 0.22) !important;
+}
+
 #starlight__search .pagefind-ui__result-link {
   color: #f5c400 !important;
 }
@@ -61,16 +157,9 @@ dialog[aria-label],
   color: #b4b6be !important;
 }
 
-/* Reading progress bar for documentation */
-.kadir-doc-progress {
-  position: fixed;
-  top: 0;
-  left: 0;
-  height: 2px;
-  width: 0%;
-  background: linear-gradient(90deg, #f5c400, #ffd60a);
-  z-index: 9999;
-  transition: width 0.1s linear;
+/* No distracting animations in the reading area */
+main * {
+  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
