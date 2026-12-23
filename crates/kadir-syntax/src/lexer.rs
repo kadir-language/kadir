@@ -31,6 +31,7 @@ pub enum TokKind {
     Dot,
     Comma,
     Colon,
+    ColonColon,
     Question,
     LParen,
     RParen,
@@ -315,7 +316,14 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         match c {
             '.' => toks.push(single(TokKind::Dot, 1)),
             ',' => toks.push(single(TokKind::Comma, 1)),
-            ':' => toks.push(single(TokKind::Colon, 1)),
+            ':' => {
+                if i + 1 < n && chars[i + 1].1 == ':' {
+                    toks.push(single(TokKind::ColonColon, 2));
+                    i += 2;
+                    continue;
+                }
+                toks.push(single(TokKind::Colon, 1));
+            }
             '?' => toks.push(single(TokKind::Question, 1)),
             '(' => toks.push(single(TokKind::LParen, 1)),
             ')' => {
