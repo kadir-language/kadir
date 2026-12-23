@@ -1851,3 +1851,93 @@ giris = "src/ana.ak"
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uctan_uca_sabit_degisken_ve_cow_alias() {
+    let dir = std::env::temp_dir().join("kadir_test_12a_sabit_cow");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ak = dir.join("sabit_cow.ak");
+    let exe = dir.join("sabit_cow");
+
+    std::fs::write(
+        &ak,
+        r#"
+sabit pi 3.14 olsun.
+değişken yaş 25 olsun.
+artık yaş 26 olsun.
+yaş artık 27 olsun.
+sabit iki_kat yaş * 2 olsun.
+
+# Eski sözdizimi geriye dönük uyumlu (değiştirilebilir)
+eski 10 olsun.
+eskiyi 5 artır.
+
+# Çalışma zamanında oluşan liste ve COW alias izolasyonu
+meyveler boş liste olsun.
+meyvelere "elma" ekle.
+meyvelere "armut" ekle.
+
+sabit sabit_liste meyveler olsun.
+meyvelere "muz" ekle.
+
+değişken alias_liste sabit_liste olsun.
+alias_listeye "kiraz" ekle.
+
+# İç içe kayıt + COW alias koruması
+adres diye bir tür tanımla:
+    ilçe metin türünde olsun.
+tamamdır.
+
+kişi diye bir tür tanımla:
+    ad metin türünde olsun.
+    adres adres türünde olsun.
+tamamdır.
+
+temel_kisi diye bir kişi oluştur:
+    adı "Kadir" olsun.
+    adresi diye bir adres oluştur:
+        ilçesi "Beşiktaş" olsun.
+    tamamdır.
+tamamdır.
+
+sabit sabit_kisi temel_kisi olsun.
+değişken degisken_kisi sabit_kisi olsun.
+degisken_kisi'nin adresinin ilçesi artık "Kadıköy" olsun.
+
+pi de.
+yaş de.
+iki_kat de.
+eski de.
+sabit_liste'nin eleman sayısı de.
+alias_liste'nin eleman sayısı de.
+sabit_kisi'nin adresinin ilçesini de.
+degisken_kisi'nin adresinin ilçesini de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "3,14\n27\n54\n15\n2\n3\nBeşiktaş\nKadıköy");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
