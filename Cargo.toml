@@ -17,8 +17,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-description = "KADİR Programming Language"
-homepage = "https://github.com/kadir-language"
+description = "KADIR Programming Language"
+homepage = "https://github.com/kadir-language/kadir"
 repository = "https://github.com/kadir-language/kadir"
 publish = false
 
