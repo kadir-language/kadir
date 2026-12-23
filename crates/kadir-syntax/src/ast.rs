@@ -185,10 +185,11 @@ pub enum AskKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
-    /// `AD İFADE olsun.` — yalnızca yeni değişken.
+    /// `[sabit|değişken] AD İFADE olsun.` — yalnızca yeni değişken.
     Define {
         name: Ident,
         value: Expr,
+        is_const: bool,
     },
     /// `AD artık İFADE olsun.` — yalnızca güncelleme.
     Update {
