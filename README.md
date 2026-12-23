@@ -72,3 +72,8 @@ cargo build --workspace --release
 | [docs/BACKEND-COMPARISON.md](docs/BACKEND-COMPARISON.md) | LLVM / Cranelift / Wasm karşılaştırması |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Yol haritası ve kabul ölçütleri |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Teknik karar kayıtları |
+
+## Bilinen Sınırlamalar ve Güvenlik Notları (0.1.0-aday)
+- **Bağımlılık Denetimi (`cargo audit`):** `libsqlite3-sys 0.40.0` (gömülü SQLite `3.54.1`) ile `RUSTSEC-2026-0459` / `CVE-2026-119375` kapatılmıştır ve bilinen güvenlik açığı (`vulnerabilities`) sayısı `0`'dır. Kalan 2 `unmaintained` uyarısı (`paste 1.0.15` — `RUSTSEC-2024-0436` ve `ttf-parser 0.25.1` — `RUSTSEC-2026-0192`) düzeltilmiş üst sürümü bulunmayan geçişli bağımlılıklardır ve Linux hedefindeki aktif bağımlılık ağacında yer almamaktadır.
+- **SQL Güvenlik Sınırı:** `kadir_db_calistir` ve `kadir_db_sorgula` genel amaçlı SQL çalıştırma arayüzleridir. `sqlx::AssertSqlSafe` SQL enjeksiyonuna karşı otomatik temizlik yapmaz; kullanıcı verileri mutlaka `?` yer tutucuları ve `parametreleriyle` üzerinden bağlanmalıdır.
+- **Platform Kapsamı:** Linux x86-64 native ELF üretimi ve yürütmesi doğrulanmıştır; Windows, macOS, Android ve iOS hedefleri deneyseldir.
