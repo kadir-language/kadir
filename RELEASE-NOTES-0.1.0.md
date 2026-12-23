@@ -1,6 +1,6 @@
 # KADİR 0.1.0 Sürüm Notları (Linux x86-64 Native Compiler)
 
-Resmî tanım: `KADİR Programming Language`  
+Resmî tanım (EN): `KADIR Programming Language`  
 Yayın tarihi: 2026-12-23  
 Hedef platform: `x86_64-unknown-linux-gnu` (Linux x86-64)  
 Depo: https://github.com/kadir-language/kadir (https://github.com/kadir-language)
