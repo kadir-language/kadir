@@ -1,0 +1,623 @@
+---
+interface Props {
+  lang: 'en' | 'tr';
+}
+
+const { lang } = Astro.props;
+const isTr = lang === 'tr';
+
+const meta = {
+  title: isTr
+    ? 'KADİR Programlama Dili — Türkçe Düşün. Doğal Yaz. Yerel Makine Kodu Üret.'
+    : 'KADIR Programming Language — Think in Turkish. Write Naturally. Compile Native.',
+  description: isTr
+    ? 'KADİR, Türkçe doğal sözdizimine sahip, kendi IR ve Cranelift arka ucunu kullanan, Linux x86-64 üzerinde yerel makine kodu üreten genel amaçlı programlama dilidir.'
+    : 'KADIR is a statically typed, general-purpose programming language with deterministic Turkish natural-language syntax, custom IR, and a Cranelift native compiler.',
+  canonical: isTr ? 'https://kadir-language.github.io/tr/' : 'https://kadir-language.github.io/',
+};
+
+const t = {
+  navDocs: isTr ? 'Dokümantasyon' : 'Documentation',
+  navExamples: isTr ? 'Örnekler' : 'Examples',
+  navInstall: isTr ? 'Kurulum' : 'Install',
+  navPlatform: isTr ? 'Platform' : 'Platform',
+  navDownload: isTr ? 'İndir v0.1.0' : 'Download v0.1.0',
+  langSwitchLabel: isTr ? 'English' : 'Türkçe',
+  langSwitchHref: isTr ? '/' : '/tr/',
+  docsHref: isTr ? '/tr/docs/getting-started/' : '/docs/getting-started/',
+  heroTagline: isTr
+    ? 'Türkçe düşün. Doğal yaz. Yerel makine kodu üret.'
+    : 'Think in Turkish. Write naturally. Compile to native machine code.',
+  heroSub: isTr
+    ? 'Yapay zekâ kullanmadan tamamen deterministik ayrıştırılan, Türkçe ekleri anlayan ve Cranelift ile yerel ELF ikilileri üreten genel amaçlı programlama dili.'
+    : 'A deterministic, statically typed language with a dedicated Turkish morphology engine, custom IR, and Cranelift native ELF compilation—zero AI at runtime.',
+  btnStart: isTr ? 'Başlangıç' : 'Get Started',
+  btnDocs: isTr ? 'Dokümantasyon' : 'Documentation',
+  btnDownload: isTr ? "KADİR'ı İndir (v0.1.0)" : 'Download KADIR (v0.1.0)',
+  btnGithub: 'GitHub',
+  pipelineTitle: isTr ? 'Derleme Boru Hattı → Linux x86-64 ELF' : 'Compiler Pipeline → Linux x86-64 ELF',
+  outputLabel: isTr ? 'Yerel Çıktı (ELF)' : 'Native Output (ELF)',
+  whatTitle: isTr ? 'KADİR Nedir?' : 'What is KADIR?',
+  whatLead: isTr
+    ? 'KADİR, karşınızdaki insana bir işi anlatır gibi kod yazmanızı sağlarken, arka planda tip güvenli ve yüksek hızlı yerel makine kodu üretir.'
+    : 'KADIR lets you write software the way you explain a task to a colleague in Turkish—while compiling down to deterministic, type-safe native machine code.',
+  whyTitle: isTr ? 'Neden KADİR?' : 'Why KADIR?',
+  exploreTitle: isTr ? 'Kodun Gücünü Keşfet' : 'Explore the Language',
+  nativeTitle: isTr ? 'Gerçek Native Derleme' : 'True Native Compilation',
+  nativeDesc: isTr
+    ? 'Yorumlayıcı veya Python bağımlılığı yok. Her .ak dosyası KADİR IR üzerinden Cranelift 0.139.0 ile gerçek Linux x86-64 ELF çalıştırılabilir dosyasına derlenir.'
+    : 'No interpreter or Python runtime required. Every .ak program lowers through KADIR IR and Cranelift 0.139.0 into a native Linux x86-64 ELF executable.',
+  ecoTitle: isTr ? 'Ekosistem ve Runtime' : 'Ecosystem & Runtime',
+  quickTitle: isTr ? 'Hızlı Başlangıç' : 'Quick Start',
+  platTitle: isTr ? 'Platform Desteği' : 'Platform Support',
+  docsCtaTitle: isTr ? 'Dokümantasyona Giriş' : 'Dive into the Docs',
+  commTitle: isTr ? 'GitHub Topluluğu' : 'GitHub Community',
+};
+
+const codeTabs = [
+  {
+    id: 'cond',
+    label: isTr ? 'Koşullar' : 'Conditionals',
+    file: 'kosul.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/temel.ak',
+    code: `yaş 20 olsun.\n\nyaş 18'den büyük mü? öyleyse:\n    "Hoş geldin!" de.\ndeğilse:\n    "Giremezsin!" de.\ntamamdır.`,
+  },
+  {
+    id: 'loop',
+    label: isTr ? 'Döngüler' : 'Loops',
+    file: 'donguler.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/donguler.ak',
+    code: `sayı 1 olsun.\n\n5 kere şunu yap:\n    sayı de.\n    sayıyı 1 artır.\ntamamdır.`,
+  },
+  {
+    id: 'func',
+    label: isTr ? 'İşler' : 'Functions',
+    file: 'isler.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/isler.ak',
+    code: `topla diye bir iş oluştur:\n    birinci ve ikinci sayıları al.\n    birinci + ikinci sonucunu geri ver.\ntamamdır.\n\ntopla işini 10 ve 20 ile yap, sonucu toplam olarak aklında tut.\ntoplam de.`,
+  },
+  {
+    id: 'list',
+    label: isTr ? 'Listeler' : 'Lists',
+    file: 'listeler.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/listeler.ak',
+    code: `meyveler boş liste olsun.\nmeyvelere "elma" ekle.\nmeyvelere "armut" ekle.\n\nmeyvelerin her birini meyve olarak aklında tut:\n    meyve de.\ntamamdır.`,
+  },
+  {
+    id: 'rec',
+    label: isTr ? 'Kayıtlar' : 'Records',
+    file: 'kayitlar.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/kayitlar.ak',
+    code: `kişi diye bir tür tanımla:\n    ad metin türünde olsun.\n    yaş tam sayı türünde olsun.\ntamamdır.\n\nkadir diye bir kişi oluştur:\n    adı "Kadir" olsun.\n    yaşı 25 olsun.\ntamamdır.\n\nkadir'in adını de.`,
+  },
+  {
+    id: 'mod',
+    label: isTr ? 'Modüller' : 'Modules',
+    file: 'ana.ak',
+    github: 'https://github.com/kadir-language/kadir/blob/master/examples/modul_proje/ana.ak',
+    code: `"araçlar/matematik" kütüphanesini mat olarak kullan.\n\nmat kütüphanesindeki topla işini 10 ve 20 ile yap, sonucu toplam olarak aklında tut.\ntoplam de.`,
+  },
+];
+
+const features = isTr
+  ? [
+      { title: 'Türkçe Doğal Sözdizimi', desc: 'Kapalı, belirsizliksiz cümle kalıpları. Yapay zekâ yok, tahmin yok.' },
+      { title: 'Morfoloji Motoru', desc: 'Ünlü uyumu, iyelik ve hâl eklerini ayrıştırma sonrası kesin kurallarla çözer.' },
+      { title: 'Native Derleme', desc: 'KADİR IR ve Cranelift 0.139.0 ile Linux x86-64 ELF çıktısı.' },
+      { title: 'RC + COW Bellek Modeli', desc: 'Referans sayımı ve yazma anında kopyalama ile deterministik değer semantiği.' },
+      { title: 'Kayıtlar ve Modüller', desc: 'İç içe türler, dışa aktarma denetimi ve çok dosyalı proje derlemesi.' },
+      { title: 'Yerleşik Standart Altyapı', desc: 'Dosya, JSON, HTTP, WebSocket, SQLite (3.54.1) ve deneysel GUI/2D oyun.' },
+    ]
+  : [
+      { title: 'Natural Turkish Syntax', desc: 'Unambiguous, deterministic sentence patterns with zero runtime AI.' },
+      { title: 'Morphology Engine', desc: 'Resolves Turkish suffixes, vowel harmony, and case markers after parsing.' },
+      { title: 'Native Compilation', desc: 'Compiles through KADIR IR and Cranelift 0.139.0 to Linux x86-64 ELF.' },
+      { title: 'RC + COW Memory Model', desc: 'Deterministic reference counting with copy-on-write value semantics.' },
+      { title: 'Records & Modules', desc: 'Nested user-defined types, explicit exports, and multi-file compilation.' },
+      { title: 'Built-in Runtime Stack', desc: 'Files, JSON, HTTP, WebSocket, SQLite (3.54.1), and experimental GUI/2D game.' },
+    ];
+---
+
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{meta.title}</title>
+    <meta name="description" content={meta.description} />
+    <link rel="canonical" href={meta.canonical} />
+    <link rel="alternate" hreflang="en" href="https://kadir-language.github.io/" />
+    <link rel="alternate" hreflang="tr" href="https://kadir-language.github.io/tr/" />
+    <link rel="alternate" hreflang="x-default" href="https://kadir-language.github.io/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={meta.title} />
+    <meta property="og:description" content={meta.description} />
+    <meta property="og:url" content={meta.canonical} />
+    <meta property="og:image" content="https://kadir-language.github.io/og-image.svg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={meta.title} />
+    <meta name="twitter:description" content={meta.description} />
+    <meta name="theme-color" content="#050507" />
+  </head>
+  <body>
+    <div class="bg-grid" aria-hidden="true"></div>
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href={isTr ? '/tr/' : '/'} class="brand" aria-label="KADIR Home">
+          <svg class="brand-logo" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect width="64" height="64" rx="14" fill="#0f1014" />
+            <rect x="2.5" y="2.5" width="59" height="59" rx="12" stroke="#f5c400" stroke-width="2.5" />
+            <path d="M18 16V48M18 32L36 16M26 25L44 48" stroke="#f5c400" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="46" cy="18" r="4" fill="#ffd60a" />
+          </svg>
+          <span class="brand-text">KADIR</span>
+          <span class="version-pill">v0.1.0</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Main navigation">
+          <a href={t.docsHref}>{t.navDocs}</a>
+          <a href="#examples">{t.navExamples}</a>
+          <a href="#quickstart">{t.navInstall}</a>
+          <a href="#platforms">{t.navPlatform}</a>
+        </nav>
+
+        <div class="nav-actions">
+          <a href={t.langSwitchHref} class="lang-btn">{t.langSwitchLabel}</a>
+          <a href="https://github.com/kadir-language/kadir" class="gh-btn" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/kadir-language/kadir/releases/tag/v0.1.0" class="dl-btn" target="_blank" rel="noopener noreferrer">{t.navDownload}</a>
+        </div>
+
+        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menu" aria-expanded="false">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+      <div class="mobile-drawer" id="mobileDrawer" hidden>
+        <a href={t.docsHref}>{t.navDocs}</a>
+        <a href="#examples">{t.navExamples}</a>
+        <a href="#quickstart">{t.navInstall}</a>
+        <a href="#platforms">{t.navPlatform}</a>
+        <a href={t.langSwitchHref}>{t.langSwitchLabel}</a>
+        <a href="https://github.com/kadir-language/kadir/releases/tag/v0.1.0">{t.navDownload}</a>
+      </div>
+    </header>
+
+    <main>
+      <section class="container banner-wrap">
+        <img src="/kadir-banner.svg" alt="KADIR Programming Language" class="hero-banner-svg" />
+      </section>
+
+      <section class="hero container">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            <span>KADIR Programming Language • v0.1.0 (Linux x86-64)</span>
+          </div>
+          <h1 class="hero-title">
+            <span class="kadir-wordmark">KADIR</span>
+            <span class="hero-tagline">{t.heroTagline}</span>
+          </h1>
+          <p class="hero-sub">{t.heroSub}</p>
+          <div class="hero-cta">
+            <a href="#quickstart" class="btn btn-primary">{t.btnStart}</a>
+            <a href={t.docsHref} class="btn btn-secondary">{t.btnDocs}</a>
+            <a href="https://github.com/kadir-language/kadir/releases/tag/v0.1.0" class="btn btn-outline" target="_blank" rel="noopener noreferrer">{t.btnDownload}</a>
+            <a href="https://github.com/kadir-language/kadir" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">{t.btnGithub}</a>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="code-card">
+            <div class="code-header">
+              <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+              <span class="filename">selam.ak</span>
+              <button class="copy-btn" data-copy-target="hero-code">{isTr ? 'Kopyala' : 'Copy'}</button>
+            </div>
+            <pre class="code-body" id="hero-code"><code><span class="ln">1</span><span class="cl"><span class="id">isim</span> <span class="str">"Kadir"</span> <span class="kw">olsun</span>.</span>
+<span class="ln">2</span><span class="cl"><span class="id">yaş</span> <span class="num">25</span> <span class="kw">olsun</span>.</span>
+<span class="ln">3</span><span class="cl"><span class="str">"Merhaba &#123;isim&#125;!"</span> <span class="fn">de</span>.</span>
+<span class="ln">4</span><span class="cl"><span class="id">yaş</span> <span class="num">18</span>'den büyük <span class="fn">mü</span>? <span class="kw">öyleyse</span>:</span>
+<span class="ln">5</span><span class="cl">    <span class="str">"Hoş geldin!"</span> <span class="fn">de</span>.</span>
+<span class="ln">6</span><span class="cl"><span class="kw">tamamdır</span>.</span></code></pre>
+          </div>
+
+          <div class="pipeline-card">
+            <div class="pipeline-title">{t.pipelineTitle}</div>
+            <div class="pipeline-steps">
+              <span class="step active">Lexer</span>
+              <span class="arrow">→</span>
+              <span class="step active">Parser</span>
+              <span class="arrow">→</span>
+              <span class="step active">Morphology</span>
+              <span class="arrow">→</span>
+              <span class="step active">KADIR IR</span>
+              <span class="arrow">→</span>
+              <span class="step active">Cranelift</span>
+              <span class="arrow">→</span>
+              <span class="step elf">ELF</span>
+            </div>
+            <div class="terminal-out">
+              <div class="term-label">{t.outputLabel}</div>
+              <code>$ ./selam<br />Merhaba Kadir!<br />Hoş geldin!</code>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section container reveal">
+        <div class="section-head">
+          <h2>{t.whatTitle}</h2>
+          <p>{t.whatLead}</p>
+        </div>
+      </section>
+
+      <section class="section container reveal">
+        <div class="section-head">
+          <h2>{t.whyTitle}</h2>
+        </div>
+        <div class="card-grid">
+          {features.map((f) => (
+            <article class="feature-card">
+              <h3>{f.title}</h3>
+              <p>{f.desc}</p>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section id="examples" class="section container reveal">
+        <div class="section-head">
+          <h2>{t.exploreTitle}</h2>
+        </div>
+        <div class="tabs-bar" role="tablist">
+          {codeTabs.map((tab, idx) => (
+            <button
+              class={`tab-btn ${idx === 0 ? 'active' : ''}`}
+              role="tab"
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              data-tab={tab.id}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {codeTabs.map((tab, idx) => (
+          <div class={`tab-panel ${idx === 0 ? 'active' : ''}`} data-panel={tab.id}>
+            <div class="code-card">
+              <div class="code-header">
+                <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
+                <span class="filename">{tab.file}</span>
+                <div class="code-actions">
+                  <a href={tab.github} class="src-link" target="_blank" rel="noopener noreferrer">{isTr ? 'Kaynak' : 'Source'}</a>
+                  <button class="copy-btn" data-copy-target={`tab-code-${tab.id}`}>{isTr ? 'Kopyala' : 'Copy'}</button>
+                </div>
+              </div>
+              <pre class="code-body" id={`tab-code-${tab.id}`}><code>{tab.code}</code></pre>
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <section class="section container reveal">
+        <div class="split-banner">
+          <div>
+            <h2>{t.nativeTitle}</h2>
+            <p>{t.nativeDesc}</p>
+          </div>
+          <div class="native-box">
+            <code>$ kadir derle merhaba.ak -o merhaba</code>
+            <code>$ file merhaba</code>
+            <span class="elf-note">ELF 64-bit LSB executable, x86-64</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="section container reveal">
+        <div class="section-head">
+          <h2>{t.ecoTitle}</h2>
+        </div>
+        <div class="eco-grid">
+          <div class="eco-item"><strong>{isTr ? 'Runtime ve ABI' : 'Runtime & ABI'}</strong><span>{isTr ? "Rust'ta 151 C ABI fonksiyonu (libkadir_runtime.a)" : '151 C ABI functions in Rust (libkadir_runtime.a)'}</span></div>
+          <div class="eco-item"><strong>SQLite &amp; JSON</strong><span>{isTr ? '? bağlama parametreleriyle sqlx 0.9.1 + SQLite 3.54.1' : 'sqlx 0.9.1 + SQLite 3.54.1 with ? bind parameters'}</span></div>
+          <div class="eco-item"><strong>HTTP &amp; WebSocket</strong><span>{isTr ? 'reqwest istemci, axum sunucu, tokio-tungstenite' : 'reqwest client, axum server, tokio-tungstenite'}</span></div>
+          <div class="eco-item"><strong>{isTr ? 'Paket Yöneticisi' : 'Package Manager'}</strong><span>{isTr ? 'kadir.toml, kadir.lock, SemVer 2.0, Ed25519 (çevrimdışı/yerel TLS)' : 'kadir.toml, kadir.lock, SemVer 2.0, Ed25519 (offline/local TLS)'}</span></div>
+          <div class="eco-item"><strong>{isTr ? 'GUI ve 2D Oyun' : 'GUI & 2D Game'}</strong><span>{isTr ? 'eframe/egui + 2D döngü (canlı raylib/Godot deneysel)' : 'eframe/egui + 2D loop (live raylib/Godot experimental)'}</span></div>
+        </div>
+      </section>
+
+      <section id="quickstart" class="section container reveal">
+        <div class="section-head">
+          <h2>{t.quickTitle}</h2>
+        </div>
+        <div class="quick-grid">
+          <div class="code-card">
+            <div class="code-header"><span class="filename">merhaba.ak</span></div>
+            <pre class="code-body"><code>"Merhaba dünya!" de.</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-header"><span class="filename">bash (Linux x86-64)</span></div>
+            <pre class="code-body"><code>curl -LO https://github.com/kadir-language/kadir/releases/download/v0.1.0/kadir-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf kadir-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+cd kadir-0.1.0-x86_64-unknown-linux-gnu && ./install.sh
+kadir derle merhaba.ak -o merhaba && ./merhaba</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="platforms" class="section container reveal">
+        <div class="section-head">
+          <h2>{t.platTitle}</h2>
+        </div>
+        <div class="plat-grid">
+          <div class="plat-card official"><strong>Linux x86-64</strong><span>{isTr ? 'Resmî Doğrulanmış (0.1.0)' : 'Officially Verified (0.1.0)'}</span></div>
+          <div class="plat-card exp"><strong>Windows</strong><span>{isTr ? 'Deneysel (COFF)' : 'Experimental (COFF)'}</span></div>
+          <div class="plat-card exp"><strong>macOS</strong><span>{isTr ? 'Deneysel (Mach-O)' : 'Experimental (Mach-O)'}</span></div>
+          <div class="plat-card exp"><strong>Android / iOS</strong><span>{isTr ? 'Deneysel (ARM64 Şablon)' : 'Experimental (ARM64 Template)'}</span></div>
+          <div class="plat-card exp"><strong>WebAssembly</strong><span>{isTr ? 'Deneysel' : 'Experimental'}</span></div>
+        </div>
+      </section>
+
+      <section class="section container reveal">
+        <div class="cta-row">
+          <div class="cta-box">
+            <h3>{t.docsCtaTitle}</h3>
+            <p>{isTr ? 'İngilizce ve Türkçe dokümantasyona doğrudan geçin.' : 'Read the full English and Turkish documentation.'}</p>
+            <div class="cta-actions">
+              <a href="/docs/getting-started/" class="btn btn-primary">English Docs</a>
+              <a href="/tr/docs/getting-started/" class="btn btn-secondary">Türkçe Belgeler</a>
+            </div>
+          </div>
+          <div class="cta-box">
+            <h3>{t.commTitle}</h3>
+            <p>{isTr ? 'Kaynak kodu inceleyin, sorun bildirin veya katkıda bulunun.' : 'Inspect the source code, open issues, and contribute.'}</p>
+            <div class="cta-actions">
+              <a href="https://github.com/kadir-language/kadir" class="btn btn-outline" target="_blank" rel="noopener noreferrer">kadir-language/kadir</a>
+              <a href="https://github.com/kadir-language/kadir/issues" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Issues</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div>
+          <strong>KADIR Programming Language</strong> • v0.1.0 • MIT OR Apache-2.0
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/kadir-language" target="_blank" rel="noopener noreferrer">github.com/kadir-language</a>
+          <a href="https://github.com/kadir-language/kadir" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a href={t.docsHref}>{t.navDocs}</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      // Mobile menu
+      const menuBtn = document.getElementById('mobileMenuBtn');
+      const drawer = document.getElementById('mobileDrawer');
+      menuBtn?.addEventListener('click', () => {
+        const open = drawer?.hasAttribute('hidden');
+        if (open) {
+          drawer?.removeAttribute('hidden');
+          menuBtn.setAttribute('aria-expanded', 'true');
+        } else {
+          drawer?.setAttribute('hidden', '');
+          menuBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+
+      // Tabs
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          document.querySelectorAll('.tab-btn').forEach((b) => {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
+          });
+          document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+          btn.classList.add('active');
+          btn.setAttribute('aria-selected', 'true');
+          document.querySelector(`.tab-panel[data-panel="${target}"]`)?.classList.add('active');
+        });
+      });
+
+      // Copy buttons
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = btn.getAttribute('data-copy-target');
+          const el = id ? document.getElementById(id) : null;
+          if (!el) return;
+          const text = el.innerText.replace(/^\d+\s*/gm, '');
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = '✓';
+          setTimeout(() => { btn.textContent = prev; }, 1200);
+        });
+      });
+
+      // Scroll reveal
+      const io = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((e) => {
+            if (e.isIntersecting) e.target.classList.add('visible');
+          });
+        },
+        { threshold: 0.1 }
+      );
+      document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+    </script>
+
+    <style>
+      :root {
+        --bg: #050507;
+        --bg-2: #0f1014;
+        --bg-3: #16181f;
+        --yellow: #f5c400;
+        --yellow-bright: #ffd60a;
+        --text: #f4f4f6;
+        --muted: #a1a1aa;
+        --border: rgba(245, 196, 0, 0.18);
+      }
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        line-height: 1.6;
+        overflow-x: hidden;
+      }
+      a { color: inherit; text-decoration: none; }
+      .container { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+
+      .bg-grid {
+        position: fixed; inset: 0; z-index: -2; pointer-events: none;
+        background-image: linear-gradient(rgba(245,196,0,0.04) 1px, transparent 1px),
+                          linear-gradient(90deg, rgba(245,196,0,0.04) 1px, transparent 1px);
+        background-size: 48px 48px;
+        animation: gridMove 24s linear infinite;
+      }
+      .bg-glow {
+        position: fixed; top: -220px; right: -140px; width: 620px; height: 620px; z-index: -1;
+        background: radial-gradient(circle, rgba(245,196,0,0.14), transparent 70%);
+        pointer-events: none;
+      }
+      @keyframes gridMove { from { background-position: 0 0; } to { background-position: 48px 48px; } }
+
+      .topbar {
+        position: sticky; top: 0; z-index: 50;
+        background: rgba(5, 5, 7, 0.88);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--border);
+      }
+      .topbar-inner { display: flex; align-items: center; justify-content: space-between; height: 68px; gap: 16px; }
+      .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: 0.04em; }
+      .brand-logo { width: 34px; height: 34px; transition: transform 0.3s ease; }
+      .brand:hover .brand-logo { transform: scale(1.08) rotate(-3deg); }
+      .brand-text { font-size: 1.15rem; color: var(--yellow); }
+      .version-pill { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(245,196,0,0.14); color: var(--yellow-bright); border: 1px solid var(--border); }
+
+      .nav-links { display: flex; gap: 22px; color: var(--muted); font-size: 0.95rem; }
+      .nav-links a:hover { color: var(--yellow); }
+      .nav-actions { display: flex; align-items: center; gap: 10px; }
+      .lang-btn, .gh-btn { padding: 6px 12px; border-radius: 8px; font-size: 0.85rem; border: 1px solid rgba(255,255,255,0.14); color: var(--text); }
+      .lang-btn:hover, .gh-btn:hover { border-color: var(--yellow); color: var(--yellow); }
+      .dl-btn { padding: 7px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; background: var(--yellow); color: #050507; }
+      .dl-btn:hover { background: var(--yellow-bright); }
+
+      .mobile-menu-btn { display: none; flex-direction: column; gap: 5px; background: none; border: none; cursor: pointer; padding: 6px; }
+      .mobile-menu-btn span { width: 22px; height: 2px; background: var(--yellow); display: block; }
+      .mobile-drawer { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; border-top: 1px solid var(--border); background: var(--bg-2); }
+      .mobile-drawer[hidden] { display: none; }
+
+      .hero { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 40px; align-items: center; padding: 28px 20px 56px; }
+      .banner-wrap { padding-top: 24px; }
+      .hero-banner-svg { width: 100%; height: auto; display: block; border-radius: 16px; border: 1px solid var(--border); box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
+      .hero-badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: var(--bg-2); border: 1px solid var(--border); color: var(--muted); font-size: 0.82rem; margin-bottom: 18px; }
+      .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 10px var(--yellow); animation: pulse 2s infinite; }
+      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+      .kadir-wordmark { display: block; font-size: clamp(2.8rem, 6vw, 4.5rem); font-weight: 900; letter-spacing: 0.04em; color: var(--yellow); line-height: 1.05; text-shadow: 0 0 36px rgba(245,196,0,0.22); }
+      .hero-tagline { display: block; font-size: clamp(1.35rem, 2.5vw, 1.9rem); font-weight: 700; color: var(--text); margin-top: 10px; line-height: 1.25; }
+      .hero-sub { color: var(--muted); font-size: 1.05rem; margin: 18px 0 28px; max-width: 560px; }
+
+      .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; }
+      .btn { padding: 11px 18px; border-radius: 10px; font-weight: 700; font-size: 0.92rem; transition: transform 0.2s ease, box-shadow 0.2s ease; }
+      .btn:hover { transform: translateY(-2px); }
+      .btn-primary { background: var(--yellow); color: #050507; box-shadow: 0 6px 24px rgba(245,196,0,0.25); }
+      .btn-secondary { background: var(--bg-2); color: var(--text); border: 1px solid var(--border); }
+      .btn-outline { border: 1px solid rgba(255,255,255,0.2); color: var(--text); }
+      .btn-ghost { color: var(--muted); }
+
+      .hero-visual { display: flex; flex-direction: column; gap: 14px; }
+      .code-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; box-shadow: 0 18px 40px rgba(0,0,0,0.45); }
+      .code-header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--bg-3); border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 0.82rem; color: var(--muted); }
+      .dot { width: 10px; height: 10px; border-radius: 50%; }
+      .dot.red { background: #ef4444; } .dot.yellow { background: #f5c400; } .dot.green { background: #22c55e; }
+      .filename { margin-right: auto; font-family: monospace; color: var(--text); }
+      .code-actions { display: flex; gap: 10px; align-items: center; }
+      .src-link { color: var(--yellow); font-size: 0.8rem; }
+      .copy-btn { background: rgba(245,196,0,0.12); border: 1px solid var(--border); color: var(--yellow); border-radius: 6px; padding: 3px 10px; cursor: pointer; font-size: 0.78rem; }
+      .code-body { margin: 0; padding: 16px; overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 0.88rem; line-height: 1.65; color: #e4e4e7; }
+      .ln { display: inline-block; width: 22px; color: #52525b; user-select: none; }
+      .cl { display: inline-block; animation: lineIn 0.5s ease both; }
+      .kw { color: #f5c400; font-weight: 700; }
+      .fn { color: #fde047; }
+      .str { color: #86efac; }
+      .num { color: #93c5fd; }
+      .id { color: #f4f4f6; }
+      @keyframes lineIn { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+
+      .pipeline-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+      .pipeline-title { font-size: 0.8rem; color: var(--yellow); font-weight: 700; margin-bottom: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+      .pipeline-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.78rem; margin-bottom: 12px; }
+      .step { padding: 4px 8px; border-radius: 6px; background: var(--bg-3); border: 1px solid rgba(255,255,255,0.08); }
+      .step.elf { background: rgba(245,196,0,0.16); color: var(--yellow-bright); border-color: var(--yellow); font-weight: 700; }
+      .arrow { color: var(--yellow); }
+      .terminal-out { background: #050507; border-radius: 8px; padding: 10px 12px; font-family: monospace; font-size: 0.84rem; color: #86efac; border: 1px solid rgba(255,255,255,0.06); }
+      .term-label { font-size: 0.72rem; color: var(--muted); margin-bottom: 4px; }
+
+      .section { padding: 52px 20px; }
+      .section-head h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); margin: 0 0 10px; color: var(--text); }
+      .section-head p { color: var(--muted); max-width: 720px; margin: 0; font-size: 1.05rem; }
+
+      .card-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-top: 24px; }
+      .feature-card { background: var(--bg-2); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 22px; transition: transform 0.25s ease, border-color 0.25s ease; }
+      .feature-card:hover { transform: translateY(-4px); border-color: var(--yellow); }
+      .feature-card h3 { margin: 0 0 8px; color: var(--yellow); font-size: 1.05rem; }
+      .feature-card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+
+      .tabs-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 16px; }
+      .tab-btn { background: var(--bg-2); color: var(--muted); border: 1px solid rgba(255,255,255,0.1); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+      .tab-btn.active { background: var(--yellow); color: #050507; border-color: var(--yellow); }
+      .tab-panel { display: none; }
+      .tab-panel.active { display: block; }
+
+      .split-banner { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 24px; align-items: center; background: var(--bg-2); border: 1px solid var(--border); border-radius: 16px; padding: 28px; }
+      .split-banner h2 { margin: 0 0 10px; color: var(--yellow); }
+      .split-banner p { margin: 0; color: var(--muted); }
+      .native-box { background: #050507; border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 6px; font-family: monospace; font-size: 0.86rem; border: 1px solid rgba(255,255,255,0.08); }
+      .elf-note { color: var(--yellow); margin-top: 4px; }
+
+      .eco-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-top: 20px; }
+      .eco-item { background: var(--bg-2); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
+      .eco-item strong { color: var(--yellow); font-size: 0.95rem; }
+      .eco-item span { color: var(--muted); font-size: 0.86rem; }
+
+      .quick-grid { display: grid; grid-template-columns: 0.8fr 1.2fr; gap: 18px; margin-top: 20px; }
+      .plat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-top: 20px; }
+      .plat-card { background: var(--bg-2); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 4px; border: 1px solid rgba(255,255,255,0.08); }
+      .plat-card.official { border-color: var(--yellow); }
+      .plat-card.official strong { color: var(--yellow); }
+      .plat-card span { color: var(--muted); font-size: 0.86rem; }
+
+      .cta-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+      .cta-box { background: var(--bg-2); border: 1px solid var(--border); border-radius: 14px; padding: 24px; }
+      .cta-box h3 { margin: 0 0 8px; }
+      .cta-box p { margin: 0 0 16px; color: var(--muted); }
+      .cta-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+      .footer { border-top: 1px solid var(--border); padding: 28px 0; margin-top: 40px; color: var(--muted); font-size: 0.88rem; }
+      .footer-inner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+      .footer-links { display: flex; gap: 18px; }
+      .footer-links a:hover { color: var(--yellow); }
+
+      .reveal { opacity: 0; transform: translateY(16px); transition: opacity 0.55s ease, transform 0.55s ease; }
+      .reveal.visible { opacity: 1; transform: none; }
+
+      @media (max-width: 900px) {
+        .hero, .card-grid, .split-banner, .quick-grid, .cta-row { grid-template-columns: 1fr; }
+        .nav-links, .nav-actions { display: none; }
+        .mobile-menu-btn { display: flex; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bg-grid, .pulse-dot, .cl { animation: none !important; }
+        .reveal { opacity: 1; transform: none; transition: none; }
+      }
+    </style>
+  </body>
+</html>
