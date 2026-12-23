@@ -157,6 +157,46 @@ dialog[aria-label],
   color: #b4b6be !important;
 }
 
+/* Tables, callouts (asides), and mobile drawer forced to dark palette */
+.sl-markdown-content table {
+  border-color: rgba(245, 196, 0, 0.2) !important;
+  background: #0f1014 !important;
+}
+
+.sl-markdown-content th {
+  background: #16181f !important;
+  color: #ffffff !important;
+}
+
+.sl-markdown-content td,
+.sl-markdown-content tr {
+  background: #0f1014 !important;
+  color: #d4d4d8 !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.starlight-aside {
+  background: #0f1014 !important;
+  border-color: #f5c400 !important;
+  color: #d4d4d8 !important;
+}
+
+.starlight-aside__title {
+  color: #f5c400 !important;
+}
+
+#starlight__sidebar,
+.mobile-preferences {
+  background: #0f1014 !important;
+  color: #d4d4d8 !important;
+}
+
+#starlight__search .pagefind-ui__button {
+  background: #0f1014 !important;
+  color: #f5c400 !important;
+  border-color: rgba(245, 196, 0, 0.28) !important;
+}
+
 /* No distracting animations in the reading area */
 main * {
   animation: none !important;
