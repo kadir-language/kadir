@@ -144,10 +144,10 @@ Arşiv önce geçici bir `.tmp` dosyasına indirilir; `arsiv_sha256` doğrulanma
 
 - **Önbellek konumu:** `~/.kadir/önbellek/<kimlik>/<surum>/` (veya `KADIR_HOME`).
 - **Çevrimdışı çalışma:** `kadir.lock` ve ilgili sürümlerin `agac_sha256` doğrulanmış kopyaları önbellekteyse `kadir derle` ve `kadir paket kur --cevrimdisi` tamamen internetsiz çalışır.
-- **`kadir paket temizle` davranışı:** Tüm bilgisayardaki projeleri taramak güvenilir olmadığından derleyici böyle bir varsayım yapmaz:
-  - Varsayılan olarak mevcut projenin `kadir.lock` dosyasında **yer almayan** (veya `--yas <gün>` ile belirtilen süreden eski / `--tumu`) önbellek girdilerini ve toplam disk alanını listeler.
-  - Silmeden önce kullanıcıdan açık onay ister (`--onayla` veya etkileşimli `[e/H]`).
-  - Hiçbir kaynak projeyi, `kadir.toml`'ı veya `kadir.lock`'ı değiştirmez; önbellekten silinen bir paket başka bir projede gerektiğinde `kadir paket kur` ile yeniden indirilir.
+- **`kadir paket temizle` davranışı:** Paket önbelleği bilgisayardaki tüm projeler tarafından ortak kullanıldığından derleyici başka projelerin çevrimdışı derlemelerini bozacak varsayılan silme yapmaz:
+  - Varsayılan modda doğrulanmış paketleri sırf mevcut projenin `kadir.lock` dosyasında bulunmuyor diye **silmez**; yalnızca bozuk veya yarım kalmış geçici girdileri (`.tmp`, eksik `kadir.toml`) temizler.
+  - `--yas <gün>` ve `--tumu` açık seçeneklerinde silinecek adayları önce listeler, başka projelerin çevrimdışı derlemelerinin etkilenebileceğini bildirir, aktif `.kilit` kilitlerini korur ve açık onay (`--onayla` veya etkileşimli `evet`) olmadan silmez.
+  - Hiçbir kaynak projeyi, `kadir.toml`'ı veya `kadir.lock`'ı değiştirmez.
 
 ---
 
@@ -188,7 +188,7 @@ KADİR'in doğal Türkçe gramerini ve mevcut operatörleri bozmadan kesin kural
 | `kadir paket güncelle [ad]` | `kadir.toml` aralıkları içinde en yeni uyumlu sürümleri çözüp `kadir.lock`'ı yeniler. | `kadir.lock`, önbellek | Evet |
 | `kadir paket listele` | Doğrudan ve geçişli bağımlılık ağacını gösterir. | Yok | Hayır |
 | `kadir paket bilgi <ad>` | Paket sürümü, kimliği, lisansı, özeti ve modüllerini gösterir. | Yok | İsteğe bağlı |
-| `kadir paket temizle [--yas N] [--onayla]` | Mevcut kilit dışında kalan / eski önbellek girdilerini onay alarak temizler. | Yalnızca önbellek | Hayır |
+| `kadir paket temizle [--yas N] [--tumu] [--onayla]` | Varsayılan olarak geçici/bozuk önbellek kalıntılarını, açık seçenekle eski/tüm önbelleği onay alarak temizler. | Yalnızca önbellek | Hayır |
 
 ---
 
