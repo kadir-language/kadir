@@ -270,6 +270,11 @@ fn deterministik_fuzz_ayristiricilar_paniksiz() {
         let text = String::from_utf8_lossy(&bytes).into_owned();
 
         let _ = kadir_syntax::parse(&text);
+        let _ = kadir_morphology::normalize(&text);
+        let _ = kadir_morphology::turkish_lower(&text);
+        let _ = kadir_morphology::ident_key(&text);
+        let _ = kadir_morphology::check_suffix(kadir_morphology::Case::Accusative, &text, &text);
+        let _ = kadir_morphology::expected_question_particle(&text);
         let _ = Manifest::parse_and_validate(&text, None);
         let _ = parse_semver(&text, None);
         let _ = parse_surum_araligi(&text, None);
@@ -392,6 +397,105 @@ fn iki_projeli_ortak_onbellek_temizle_koruma_testi() {
         .unwrap();
     assert!(run_out.status.success());
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "30");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn iki_ayri_surec_eszamanli_derleme_ve_temizlik_testi() {
+    let tmp = gecici_dizin("surec_link");
+    let ak_path = tmp.join("ornek.ak");
+    std::fs::write(&ak_path, "toplam, 19 + 23 olsun.\ntoplam de.\n").unwrap();
+
+    // 1. Başarısız bağlama işleminde geçici .o / .kadir_elf_tmp kalmamalı
+    let bad_out = tmp.join("basarisiz_elf");
+    let bad_res = link_executable(b"bozuk-nesne-baytlari", &bad_out);
+    assert!(bad_res.is_err());
+    assert!(!bad_out.exists());
+    let artan_tmp: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".kadir_elf_tmp")
+        })
+        .collect();
+    assert!(artan_tmp.is_empty(), "geçici ELF dosyası kalmamalı");
+
+    // 2. Aynı süreç içinde eşzamanlı link_executable çağrıları aynı hedefe çakışmamalı
+    let (_, ir) = compile_to_ir(&ak_path).unwrap();
+    let obj = CraneliftBackend.emit_object(&ir, &Triple::host()).unwrap();
+    let ortak_hedef = tmp.join("ortak_thread_elf");
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let obj_c = obj.clone();
+        let out_c = ortak_hedef.clone();
+        handles.push(std::thread::spawn(move || link_executable(&obj_c, &out_c)));
+    }
+    for h in handles {
+        h.join().unwrap().unwrap();
+    }
+    let out = Command::new(&ortak_hedef)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+
+    // 3. İki ayrı `kadir` işletim sistemi sürecinin eşzamanlı aynı hedefe derleme yapması
+    let kadir_bin = std::env::current_exe().ok().and_then(|exe| {
+        exe.parent().and_then(|dir| {
+            dir.ancestors().take(6).find_map(|anc| {
+                [
+                    anc.join("kadir"),
+                    anc.join("debug/kadir"),
+                    anc.join("release/kadir"),
+                ]
+                .into_iter()
+                .find(|cand| cand.is_file())
+            })
+        })
+    });
+    if let Some(bin) = kadir_bin {
+        let surec_hedef = tmp.join("ortak_surec_elf");
+        let c1 = Command::new(&bin)
+            .args([
+                "derle",
+                ak_path.to_str().unwrap(),
+                "-o",
+                surec_hedef.to_str().unwrap(),
+            ])
+            .spawn()
+            .unwrap();
+        let c2 = Command::new(&bin)
+            .args([
+                "derle",
+                ak_path.to_str().unwrap(),
+                "-o",
+                surec_hedef.to_str().unwrap(),
+            ])
+            .spawn()
+            .unwrap();
+        let o1 = c1.wait_with_output().unwrap();
+        let o2 = c2.wait_with_output().unwrap();
+        assert!(
+            o1.status.success(),
+            "süreç 1 başarısız: {}",
+            String::from_utf8_lossy(&o1.stderr)
+        );
+        assert!(
+            o2.status.success(),
+            "süreç 2 başarısız: {}",
+            String::from_utf8_lossy(&o2.stderr)
+        );
+        let run = Command::new(&surec_hedef)
+            .env("KADIR_LEAK_CHECK", "1")
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    }
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
