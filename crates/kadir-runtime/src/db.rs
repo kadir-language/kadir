@@ -56,9 +56,9 @@ unsafe fn parametreleri_coz(params: *const KadirListe) -> Vec<SqlParam> {
 }
 
 fn bagla_param<'q>(
-    mut q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    mut q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     params: &'q [SqlParam],
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     for p in params {
         q = match p {
             SqlParam::Tam(v) => q.bind(*v),
@@ -178,11 +178,11 @@ pub unsafe extern "C" fn kadir_db_calistir(
     let res: Result<i64, String> = block_on_safe(async move {
         let mut tx_guard = islem.lock().await;
         let done = if let Some(tx) = tx_guard.as_mut() {
-            bagla_param(sqlx::query(&sql_s), &p_vec)
+            bagla_param(sqlx::query(sqlx::AssertSqlSafe(sql_s.as_str())), &p_vec)
                 .execute(&mut **tx)
                 .await
         } else {
-            bagla_param(sqlx::query(&sql_s), &p_vec)
+            bagla_param(sqlx::query(sqlx::AssertSqlSafe(sql_s.as_str())), &p_vec)
                 .execute(&pool)
                 .await
         }
@@ -222,11 +222,11 @@ pub unsafe extern "C" fn kadir_db_sorgula(
     let res: Result<Value, String> = block_on_safe(async move {
         let mut tx_guard = islem.lock().await;
         let rows = if let Some(tx) = tx_guard.as_mut() {
-            bagla_param(sqlx::query(&sql_s), &p_vec)
+            bagla_param(sqlx::query(sqlx::AssertSqlSafe(sql_s.as_str())), &p_vec)
                 .fetch_all(&mut **tx)
                 .await
         } else {
-            bagla_param(sqlx::query(&sql_s), &p_vec)
+            bagla_param(sqlx::query(sqlx::AssertSqlSafe(sql_s.as_str())), &p_vec)
                 .fetch_all(&pool)
                 .await
         }
@@ -368,6 +368,16 @@ mod tests {
             let arr = (*rows).deger.as_array().unwrap();
             assert_eq!(arr.len(), 1);
             assert_eq!(arr[0]["ad"], "Kadir'; DROP TABLE kisiler;--");
+
+            let ver_sql = metin_yeni_rust("SELECT sqlite_version() AS v");
+            let ver_rows = kadir_db_sorgula(db, ver_sql, std::ptr::null(), 1);
+            let ver_str = (*ver_rows).deger.as_array().unwrap()[0]["v"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            println!("DERLENEN_SQLITE_SURUMU={ver_str}");
+            kadir_nesne_release(ver_rows as *mut c_void);
+            kadir_nesne_release(ver_sql as *mut c_void);
 
             kadir_db_kapat(db);
             kadir_nesne_release(rows as *mut c_void);
