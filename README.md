@@ -1,12 +1,8 @@
 <div align="center">
 
-```text
- _  __   _    ____ ___ ____
-| |/ /  / \  |  _ \_ _|  _ \
-| ' /  / _ \ | | | | || |_) |
-| . \ / ___ \| |_| | ||  _ <
-|_|\_\_/   \_\____/___|_| \_\
-```
+<p align="center">
+  <img src="./assets/kadir-banner.svg" alt="KADIR Programming Language" width="100%">
+</p>
 
 # KADIR Programming Language
 
