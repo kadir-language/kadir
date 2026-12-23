@@ -45,6 +45,8 @@ jobs:
         run: |
           test -f site/dist/index.html
           test -f site/dist/tr/index.html
+          test -f site/dist/overview/index.html
+          test -f site/dist/tr/overview/index.html
           test -f site/dist/docs/getting-started/index.html
           test -f site/dist/tr/docs/getting-started/index.html
           test -f site/dist/404.html
