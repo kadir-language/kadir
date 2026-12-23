@@ -1905,6 +1905,19 @@ sabit sabit_kisi temel_kisi olsun.
 değişken degisken_kisi sabit_kisi olsun.
 degisken_kisi'nin adresinin ilçesi artık "Kadıköy" olsun.
 
+# Çalışma zamanında oluşan sözlük ve COW alias izolasyonu
+temel_sozluk boş sözlük olsun.
+temel_sozluk["elma"] 10 olsun.
+temel_sozluk["armut"] 20 olsun.
+
+sabit sabit_sozluk temel_sozluk olsun.
+temel_sozluk["muz"] 30 olsun.
+
+değişken alias_sozluk sabit_sozluk olsun.
+alias_sozluk["elma"] 99 olsun.
+alias_sozluk["kiraz"] 40 olsun.
+alias_sozluk'tan "armut" çıkar.
+
 pi de.
 yaş de.
 iki_kat de.
@@ -1913,6 +1926,11 @@ sabit_liste'nin eleman sayısı de.
 alias_liste'nin eleman sayısı de.
 sabit_kisi'nin adresinin ilçesini de.
 degisken_kisi'nin adresinin ilçesini de.
+sabit_sozluk'un eleman sayısı de.
+sabit_sozluk["elma"] de.
+sabit_sozluk["armut"] de.
+alias_sozluk'un eleman sayısı de.
+alias_sozluk["elma"] de.
 "#,
     )
     .unwrap();
@@ -1937,7 +1955,10 @@ degisken_kisi'nin adresinin ilçesini de.
         String::from_utf8_lossy(&run.stderr)
     );
     let out = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(out.trim(), "3,14\n27\n54\n15\n2\n3\nBeşiktaş\nKadıköy");
+    assert_eq!(
+        out.trim(),
+        "3,14\n27\n54\n15\n2\n3\nBeşiktaş\nKadıköy\n2\n10\n20\n2\n99"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
