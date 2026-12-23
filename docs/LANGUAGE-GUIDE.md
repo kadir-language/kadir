@@ -223,6 +223,7 @@ notları "sonuç.txt" dosyasının sonuna ekle.
 - **HTTP Sunucusu (5D):** `web sunucusu oluştur.` · `"/" adresine GET isteği geldiğinde: "Merhaba!" yanıtını gönder. tamamdır.` · `web sunucusunu 8080 numaralı kapıda başlat.` · `web sunucusunu durdur.`
 - **WebSocket (5E):** `"ws://..." adresine WebSocket bağlantısı kur, bağlantıyı ws olarak aklında tut.` · `ws bağlantısına "selam" gönder.` · `ws bağlantısından mesaj al, sonucu m olarak aklında tut.` · `ws bağlantısını kapat.`
 - **Veritabanı / SQLite (5F):** `veritabanına "uygulama.db" dosyası üzerinden bağlan, bağlantıyı db olarak aklında tut.` · `db üzerinde "SQL" komutunu p parametreleriyle çalıştır.` · `db üzerinde "SELECT ..." sorgusunu sorgula, sonucu satirlar olarak aklında tut.` · `db üzerinde işlemi başlat.` / `onayla.` / `geri al.` · `db veritabanını kapat.`
+  - *Güvenlik Sınırı:* SQL metni çalışma zamanında doğrudan SQLite'a iletilir (`AssertSqlSafe` yalnızca SQLx tip işaretidir, kaçış uygulamaz). Kullanıcı verileri metin birleştirme (`"{değer}"`) yerine her zaman `?` yer tutucusu ve `parametreleriyle` üzerinden bağlanmalıdır.
 - **WebAssembly (5G):** `kadir derle program.ak --hedef wasm -o program.wasm` (`.wasm`, `.js` ve `.html` üretir).
 
 ## 18. Masaüstü, mobil arayüz ve yaşam döngüsü (Durum: Uygulandı · Test edildi · Native doğrulandı — Aşama 6)
