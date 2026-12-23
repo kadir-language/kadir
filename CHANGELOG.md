@@ -2,7 +2,7 @@
 
 ## [0.1.0] - 2026-12-23
 
-**KADİR Programming Language** — İlk kamuya açık sürüm (**Linux x86-64 Native Compiler**, https://github.com/kadir-language/kadir).
+**KADIR Programming Language** — İlk kamuya açık sürüm (**Linux x86-64 Native Compiler**, https://github.com/kadir-language/kadir).
 
 ### Eklenenler ve Tamamlananlar (Aşama 0–10)
 - **Türkçe Doğal Söz Dizimi ve Morfoloji:** Türkçe büyük/küçük harf, NFC normalizasyonu, katı soru eki uyumu, iyelik/hâl eki çözümleme ve deterministik Türkçe hata raporları (`kadir-morphology`, `kadir-diagnostics`, `kadir-syntax`).
