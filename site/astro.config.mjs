@@ -11,7 +11,7 @@ export default defineConfig({
   site: 'https://kadir-language.github.io',
   integrations: [
     starlight({
-      title: 'KADIR v0.1.0',
+      title: 'KADIR',
       logo: {
         src: './src/assets/kadir-logo.svg',
         alt: 'KADIR Logo',
@@ -29,6 +29,9 @@ export default defineConfig({
         },
       ],
       expressiveCode: {
+        defaultProps: {
+          showLineNumbers: true,
+        },
         themes: ['github-dark-default'],
         shiki: {
           langs: [kadirGrammar],
