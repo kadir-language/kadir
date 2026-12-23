@@ -1,6 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#0f1014"/>
-  <rect x="2.5" y="2.5" width="59" height="59" rx="12" stroke="#f5c400" stroke-width="2.5"/>
-  <path d="M18 16V48M18 32L36 16M26 25L44 48" stroke="#f5c400" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="46" cy="18" r="4" fill="#ffd60a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<style>.b{transform-box:fill-box;transform-origin:center;animation:in 1.4s cubic-bezier(.2,.9,.2,1) 1 backwards}@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+@keyframes in{0%{transform:var(--f);opacity:0}100%{transform:none;opacity:1}}</style>
+<rect width="64" height="64" rx="14" fill="#0d0d0f"/>
+<rect class="b" style="--f:translate(4px,-8px) rotate(-180deg);animation-delay:0.0s" x="11" y="8" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(13px,9px) rotate(180deg);animation-delay:0.04s" x="17" y="8" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(9px,9px) rotate(-180deg);animation-delay:0.18s" x="41" y="8" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(14px,9px) rotate(-180deg);animation-delay:0.22s" x="47" y="8" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-4px,-12px) rotate(-90deg);animation-delay:0.02s" x="11" y="14" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(12px,-6px) rotate(-180deg);animation-delay:0.06s" x="17" y="14" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(5px,-13px) rotate(-180deg);animation-delay:0.16s" x="35" y="14" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-16px,-7px) rotate(-180deg);animation-delay:0.2s" x="41" y="14" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(7px,-15px) rotate(-180deg);animation-delay:0.04s" x="11" y="20" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-3px,8px) rotate(-90deg);animation-delay:0.08s" x="17" y="20" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(0px,6px) rotate(90deg);animation-delay:0.15s" x="29" y="20" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(14px,-9px) rotate(-180deg);animation-delay:0.18s" x="35" y="20" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(15px,13px) rotate(180deg);animation-delay:0.06s" x="11" y="26" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(14px,3px) rotate(-180deg);animation-delay:0.1s" x="17" y="26" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-7px,-10px) rotate(90deg);animation-delay:0.13s" x="23" y="26" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(0px,14px) rotate(-90deg);animation-delay:0.17s" x="29" y="26" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-15px,-3px) rotate(90deg);animation-delay:0.08s" x="11" y="32" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-7px,-15px) rotate(90deg);animation-delay:0.12s" x="17" y="32" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-11px,0px) rotate(90deg);animation-delay:0.15s" x="23" y="32" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-6px,6px) rotate(-90deg);animation-delay:0.19s" x="29" y="32" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(16px,5px) rotate(-90deg);animation-delay:0.1s" x="11" y="38" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-4px,-1px) rotate(180deg);animation-delay:0.14s" x="17" y="38" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-2px,-4px) rotate(180deg);animation-delay:0.21s" x="29" y="38" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(6px,-15px) rotate(-180deg);animation-delay:0.24s" x="35" y="38" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(1px,14px) rotate(90deg);animation-delay:0.12s" x="11" y="44" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-4px,6px) rotate(180deg);animation-delay:0.16s" x="17" y="44" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(6px,7px) rotate(-180deg);animation-delay:0.26s" x="35" y="44" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-2px,-10px) rotate(-90deg);animation-delay:0.3s" x="41" y="44" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(14px,-4px) rotate(90deg);animation-delay:0.14s" x="11" y="50" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-3px,14px) rotate(-180deg);animation-delay:0.18s" x="17" y="50" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(14px,6px) rotate(-180deg);animation-delay:0.32s" x="41" y="50" width="6" height="6" fill="#f5c400"/>
+<rect class="b" style="--f:translate(-9px,8px) rotate(-90deg);animation-delay:0.35s" x="47" y="50" width="6" height="6" fill="#f5c400"/>
 </svg>
