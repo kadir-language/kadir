@@ -61,7 +61,7 @@ Her aşama: **derle + birim + entegrasyon + native örnek + negatif test + rapor
 - **9F (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):** `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.` sözdizimi, tek geçişli TOCTOU-güvenli önbellek doğrulama + okuma (`agac_sha256_ve_kaynaklari_hesapla`, `onbellek_dogrula_ve_oku`), çevrimdışı `Ed25519` imzalı indeks çapraz doğrulaması, kapsam yalıtımı, doğrudan bağımlılık zorunluluğu ve ağa çıkmadan native ELF üretimi (`paket_yukleyici.rs`, `kadir-sema`, `asama9f_tests.rs`).
 - **9G (Uygulandı · Test edildi · Yerel HTTPS + Native ELF doğrulandı):** `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI iş akışları, manifest-kilit işlem günlüğü ve çökme kurtarma (`islem.rs`, `paket_cli.rs`, `asama9g_tests.rs`).
 - **Aşama 9 Kapsam Dışı (Sonraki aşamalar / 0.1.0+):** Paket yayımlama altyapısı, çoklu özel depo, Git bağımlılıkları, doğrudan URL bağımlılıkları, native C/Rust FFI paketleri, kurulum betikleri, dinamik kütüphane yükleme, tam çalışma zamanı sandbox'ı ve aynı paketin farklı ana sürümlerinin yan yana yüklenmesi.
-## Aşama 10 — Genel Stabilizasyon, Güvenlik Denetimi ve 0.1.0 Sürüm Hazırlığı (⏳ Bekliyor)
+## Aşama 10 — Genel Stabilizasyon, Güvenlik Denetimi ve 0.1.0 Sürüm Hazırlığı (⏳ Devam ediyor)
 
 ## Risk kaydı (en yüksekten)
 | Risk | Etki | Önlem |
