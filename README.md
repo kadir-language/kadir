@@ -1,8 +1,8 @@
-# KADİR (`KADİR Programming Language`)
+# KADİR (`KADIR Programming Language`)
 
 Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten genel amaçlı programlama dili.
 
-- Resmî tanım: `KADİR Programming Language`
+- Resmî tanım (EN): `KADIR Programming Language`
 - Kaynak uzantısı: `.ak`
 - Komut: `kadir`
 - Sürüm: `0.1.0`
