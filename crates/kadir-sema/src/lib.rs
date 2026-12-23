@@ -105,6 +105,7 @@ pub struct VarInfo {
     pub name: String,
     pub ty: Ty,
     pub readonly: bool,
+    pub is_const: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1011,6 +1012,35 @@ fn terr(code: &'static str, span: Span, msg: impl Into<String>) -> Diagnostic {
     Diagnostic::error(Phase::Tur, code, span, msg)
 }
 
+impl<'a> Checker<'a> {
+    fn ensure_mutable(&mut self, id: VarId, span: Span, action: &str) -> bool {
+        let v = &self.vars[id.0 as usize];
+        if v.is_const {
+            self.diags.push(err(
+                "K0365",
+                span,
+                format!(
+                    "`{}` sabit olarak tanımlandı; üzerinde {} yapamazsın.",
+                    v.name, action
+                ),
+            ));
+            return false;
+        }
+        if v.readonly {
+            self.diags.push(err(
+                "K0324",
+                span,
+                format!(
+                    "`{}` bir döngü değişkeni; değerini değiştiremezsin.",
+                    v.name
+                ),
+            ));
+            return false;
+        }
+        true
+    }
+}
+
 fn distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -1345,7 +1375,11 @@ impl<'a> Checker<'a> {
                     span: s.span,
                 })
             }
-            StmtKind::Define { name, value } => {
+            StmtKind::Define {
+                name,
+                value,
+                is_const,
+            } => {
                 let v = self.expr(value);
                 if let Some(b) = self.lookup(&name.key) {
                     let line = self.line_of(b.def_span);
@@ -1364,6 +1398,7 @@ impl<'a> Checker<'a> {
                     name: name.text.clone(),
                     ty: v.ty.clone(),
                     readonly: false,
+                    is_const: *is_const,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     name.key.clone(),
@@ -1386,15 +1421,7 @@ impl<'a> Checker<'a> {
                 };
                 let id = b.id;
                 let def_line = self.line_of(b.def_span);
-                if self.vars[id.0 as usize].readonly {
-                    self.diags.push(err(
-                        "K0324",
-                        name.span,
-                        format!(
-                            "`{}` bir döngü değişkeni; döngü içinde değerini değiştiremezsin.",
-                            self.vars[id.0 as usize].name
-                        ),
-                    ));
+                if !self.ensure_mutable(id, name.span, "yeniden atama") {
                     return None;
                 }
                 let vt = self.vars[id.0 as usize].ty.clone();
@@ -1440,15 +1467,7 @@ impl<'a> Checker<'a> {
                     "artır/azalt",
                     true,
                 )?;
-                if self.vars[id.0 as usize].readonly {
-                    self.diags.push(err(
-                        "K0324",
-                        s.span,
-                        format!(
-                            "`{}` bir döngü değişkeni; değerini değiştiremezsin.",
-                            self.vars[id.0 as usize].name
-                        ),
-                    ));
+                if !self.ensure_mutable(id, s.span, "artırma/azaltma") {
                     return None;
                 }
                 let vt = self.vars[id.0 as usize].ty.clone();
@@ -1514,6 +1533,9 @@ impl<'a> Checker<'a> {
             StmtKind::ListPush { target, item } => {
                 let it = self.expr(item);
                 let id = self.resolve_word_ref(target, &[Some(Case::Dative)], "ekle", true)?;
+                if !self.ensure_mutable(id, s.span, "eleman ekleme") {
+                    return None;
+                }
                 if self.vars[id.0 as usize].ty == Ty::Json {
                     if !matches!(
                         it.ty,
@@ -1546,6 +1568,9 @@ impl<'a> Checker<'a> {
             StmtKind::ListRemoveVal { target, item } => {
                 let it = self.expr(item);
                 let id = self.resolve_word_ref(target, &[Some(Case::Ablative)], "çıkar", true)?;
+                if !self.ensure_mutable(id, s.span, "eleman çıkarma") {
+                    return None;
+                }
                 match self.vars[id.0 as usize].ty.clone() {
                     Ty::Liste(_) => {
                         self.unify_list_elem(id, &it.ty, item.span);
@@ -1601,6 +1626,9 @@ impl<'a> Checker<'a> {
             StmtKind::ListRemoveAt { target, index } => {
                 let idx = self.expr(index);
                 let id = self.resolve_word_ref(target, &[Some(Case::Genitive)], "çıkar", true)?;
+                if !self.ensure_mutable(id, s.span, "eleman çıkarma") {
+                    return None;
+                }
                 self.require_list(id, s.span, "çıkar")?;
                 if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
                     self.diags.push(terr(
@@ -1629,6 +1657,9 @@ impl<'a> Checker<'a> {
                 let val = self.expr(value);
                 let id =
                     self.resolve_word_ref(target, &[Some(Case::Genitive)], "elemanı olsun", true)?;
+                if !self.ensure_mutable(id, s.span, "eleman güncelleme") {
+                    return None;
+                }
                 self.require_list(id, s.span, "elemanı")?;
                 if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
                     self.diags.push(terr(
@@ -1662,6 +1693,9 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let id = b.id;
+                if !self.ensure_mutable(id, s.span, "dizin/anahtar güncelleme") {
+                    return None;
+                }
                 match self.vars[id.0 as usize].ty.clone() {
                     Ty::Liste(_) => {
                         if idx.ty != Ty::Tam && idx.ty != Ty::Hata {
@@ -1744,6 +1778,9 @@ impl<'a> Checker<'a> {
             StmtKind::ListSort { target, descending } => {
                 let id =
                     self.resolve_word_ref(target, &[Some(Case::Accusative)], "sırala", true)?;
+                if !self.ensure_mutable(id, s.span, "sıralama") {
+                    return None;
+                }
                 let ic = self.require_list(id, s.span, "sırala")?;
                 if matches!(ic, Ty::Liste(_)) {
                     self.diags.push(terr(
@@ -1763,6 +1800,9 @@ impl<'a> Checker<'a> {
             StmtKind::ListClear { target } => {
                 let id =
                     self.resolve_word_ref(target, &[Some(Case::Accusative)], "boşalt", true)?;
+                if !self.ensure_mutable(id, s.span, "boşaltma") {
+                    return None;
+                }
                 self.require_list(id, s.span, "boşalt")?;
                 Some(TStmt {
                     kind: TStmtKind::ListClear { target: id },
@@ -1807,6 +1847,7 @@ impl<'a> Checker<'a> {
                             name: var.text.clone(),
                             ty: *elem_ty,
                             readonly: true,
+                            is_const: false,
                         });
                         self.scopes.push(HashMap::new());
                         self.scopes.last_mut().unwrap().insert(
@@ -1872,12 +1913,14 @@ impl<'a> Checker<'a> {
                             name: var.text.clone(),
                             ty: *k_ty,
                             readonly: true,
+                            is_const: false,
                         });
                         let vid = VarId(self.vars.len() as u32);
                         self.vars.push(VarInfo {
                             name: vv.text.clone(),
                             ty: *v_ty,
                             readonly: true,
+                            is_const: false,
                         });
                         self.scopes.push(HashMap::new());
                         let sc = self.scopes.last_mut().unwrap();
@@ -2075,6 +2118,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -2286,6 +2330,7 @@ impl<'a> Checker<'a> {
                         name: res_id.text.clone(),
                         ty: rty,
                         readonly: false,
+                        is_const: false,
                     });
                     self.scopes.last_mut().unwrap().insert(
                         res_id.key.clone(),
@@ -2331,6 +2376,7 @@ impl<'a> Checker<'a> {
                     name: err_var.text.clone(),
                     ty: Ty::Metin,
                     readonly: true,
+                    is_const: false,
                 });
                 self.scopes.push(HashMap::new());
                 self.scopes.last_mut().unwrap().insert(
@@ -2381,6 +2427,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Metin,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -2551,6 +2598,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Liste(Box::new(Ty::Metin)),
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -2686,6 +2734,7 @@ impl<'a> Checker<'a> {
                     name: result.text.clone(),
                     ty: Ty::Liste(Box::new(Ty::Metin)),
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     result.key.clone(),
@@ -2722,6 +2771,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Metin,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -2791,6 +2841,7 @@ impl<'a> Checker<'a> {
                     name: result.text.clone(),
                     ty: Ty::Metin,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     result.key.clone(),
@@ -2844,6 +2895,7 @@ impl<'a> Checker<'a> {
                     name: result.text.clone(),
                     ty: Ty::Tam,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     result.key.clone(),
@@ -2891,6 +2943,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Json,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -2945,6 +2998,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Metin,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3010,6 +3064,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::HttpResp,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3069,6 +3124,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: if *is_status { Ty::Tam } else { Ty::Metin },
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3103,6 +3159,7 @@ impl<'a> Checker<'a> {
                         name: "__istek".to_string(),
                         ty: Ty::Tam,
                         readonly: true,
+                        is_const: false,
                     }],
                     scopes: vec![HashMap::new()],
                     dead: HashMap::new(),
@@ -3202,6 +3259,7 @@ impl<'a> Checker<'a> {
                         name: po.text.clone(),
                         ty: Ty::Tam,
                         readonly: false,
+                        is_const: false,
                     });
                     self.scopes.last_mut().expect("kapsam").insert(
                         po.key.clone(),
@@ -3254,6 +3312,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::WsConn,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3327,6 +3386,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Metin,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3387,6 +3447,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::DbConn,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3503,6 +3564,7 @@ impl<'a> Checker<'a> {
                     name: target.text.clone(),
                     ty: Ty::Json,
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().expect("kapsam").insert(
                     target.key.clone(),
@@ -3871,6 +3933,7 @@ impl<'a> Checker<'a> {
                     name: var.text.clone(),
                     ty: rec_expr.ty.clone(),
                     readonly: false,
+                    is_const: false,
                 });
                 self.scopes.last_mut().unwrap().insert(
                     var.key.clone(),
@@ -3896,6 +3959,9 @@ impl<'a> Checker<'a> {
                     "alan güncelleme",
                     true,
                 )?;
+                if !self.ensure_mutable(var_id, s.span, "alan güncelleme") {
+                    return None;
+                }
                 let start_ty = self.vars[var_id.0 as usize].ty.clone();
                 let path = self.resolve_field_chain(&start_ty, chain, s.span)?;
                 let expected_ty = path.last().unwrap().2.clone();
@@ -4178,6 +4244,7 @@ impl<'a> Checker<'a> {
                 name: p.text.clone(),
                 ty: ty.clone(),
                 readonly: false,
+                is_const: false,
             });
             f_scope.insert(
                 p.key.clone(),
