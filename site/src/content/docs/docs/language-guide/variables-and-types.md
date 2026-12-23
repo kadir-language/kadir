@@ -3,15 +3,17 @@ title: "Variables & Types"
 description: "Variable declarations, updates, and primitive types."
 ---
 
-Variables are declared with `olsun.` and updated with `artık ... olsun.`.
+Mutable variables are declared with `değişken` (or bare `olsun.` for backward compatibility) and updated with `artık ... olsun.`. Immutable bindings are declared with `sabit` and cannot be reassigned or mutated:
 
 ```kadir title="degiskenler.ak"
+sabit pi 3.14159 olsun.
+değişken yaş 25 olsun.
 isim "Kadir" olsun.
-yaş 25 olsun.
 oran 3.5 olsun.
 aktif doğru olsun.
 
-yaş artık 26 olsun.
+artık yaş 26 olsun.
+yaş artık 27 olsun.
 "Merhaba {isim}, yaşın {yaş}." de.
 ```
 
