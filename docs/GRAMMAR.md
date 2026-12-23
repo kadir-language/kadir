@@ -36,9 +36,10 @@ deyim       = basit "." | blok ;
 (* ---- basit cümleler: fiil sonda, ayırt edici son sözcük ---- *)
 basit       = tanım | yazdır | artırma | liste_işi | sözlük_işi | dosya_işi
             | girdi | iş_çağrısı | çıkış_işi ;
-tanım       = AD [","] ifade "olsun"                 (* YALNIZ yeni değişken *)
-            | AD [","] "artık" ifade "olsun"         (* YALNIZ güncelleme *)
-            | erişim [","] ifade "olsun" ;                            (* l[2], d["a"], l'in 2'nci elemanı *)
+tanım       = [ "sabit" | "değişken" ] AD [","] ifade "olsun" (* yeni bağ *)
+            | AD [","] "artık" ifade "olsun"                (* güncelleme *)
+            | "artık" AD [","] ifade "olsun"                (* güncelleme *)
+            | erişim [","] ifade "olsun" ;                  (* l[2], d["a"], l'in 2'nci elemanı *)
 yazdır      = ifade "de" ;
 artırma     = AD_BELIRTME ifade? ("artır" | "azalt") ;                (* ifade zorunlu: semantik hata *)
 sonucu_tut  = "," ("sonucu"|"cevabı"|"içeriğini"|"sırasını") AD "olarak" [biçim] "aklında" "tut" ;
