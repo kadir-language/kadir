@@ -3,13 +3,13 @@
 mod agac_ozeti;
 mod arsiv;
 #[cfg(test)]
+mod asama10_tests;
+#[cfg(test)]
 mod asama9e_tests;
 #[cfg(test)]
 mod asama9f_tests;
 #[cfg(test)]
 mod asama9g_tests;
-#[cfg(test)]
-mod asama10_tests;
 mod cozucu;
 mod depo;
 mod imza;
@@ -272,11 +272,14 @@ fn find_runtime_lib() -> Result<PathBuf, String> {
     Err("`libkadir_runtime.a` bulunamadı. Önce `cargo build -p kadir-runtime` çalıştırın veya `KADIR_RUNTIME_LIB` ayarlayın.".into())
 }
 
+static LINK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn link_executable(obj_bytes: &[u8], out_path: &Path) -> Result<(), String> {
     let rt_lib = find_runtime_lib()?;
     let tmp_dir = std::env::temp_dir();
     let pid = std::process::id();
-    let obj_path = tmp_dir.join(format!("kadir_{pid}.o"));
+    let seq = LINK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let obj_path = tmp_dir.join(format!("kadir_{pid}_{seq}.o"));
     std::fs::write(&obj_path, obj_bytes)
         .map_err(|e| format!("Geçici nesne dosyası yazılamadı: {e}"))?;
 
