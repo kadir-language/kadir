@@ -3,13 +3,15 @@
 
 use crate::agac_ozeti::agac_sha256_hesapla;
 use crate::arsiv::guvenli_targz_ac;
+use crate::asama9e_tests::{ed25519_test_anahtari, imzala_indeks};
 use crate::asama9f_tests::KADIR_HOME_LOCK;
-use crate::imza::imzali_indeks_ayristir;
+use crate::asama9g_tests::{TestSunucusu, paket_targz_olustur};
+use crate::imza::{GuvenKoku, imzali_indeks_ayristir};
 use crate::islem::islem_kurtar;
 use crate::kilit::KilitDosyasi;
 use crate::manifest::{Manifest, parse_semver, parse_surum_araligi};
 use crate::paket_cli::{PaketCliBaglam, komutu_calistir};
-use crate::{compile_to_ir, link_executable};
+use crate::{compile_to_ir, compile_to_ir_with_trust, link_executable};
 use kadir_codegen::Backend;
 use kadir_codegen::cranelift::CraneliftBackend;
 use std::path::PathBuf;
@@ -28,8 +30,10 @@ fn gecici_dizin(ad: &str) -> PathBuf {
 #[test]
 fn islem_kurtarma_sekiz_cokme_noktasi() {
     let tmp = gecici_dizin("islem8");
-    let eski_toml = "[paket]\nad = \"p\"\nsurum = \"0.1.0\"\ntur = \"konsol\"\ngiris = \"ana.ak\"\n";
-    let yeni_toml = "[paket]\nad = \"p\"\nsurum = \"0.2.0\"\ntur = \"konsol\"\ngiris = \"ana.ak\"\n";
+    let eski_toml =
+        "[paket]\nad = \"p\"\nsurum = \"0.1.0\"\ntur = \"konsol\"\ngiris = \"ana.ak\"\n";
+    let yeni_toml =
+        "[paket]\nad = \"p\"\nsurum = \"0.2.0\"\ntur = \"konsol\"\ngiris = \"ana.ak\"\n";
     let eski_lock = "kilit_surumu = 1\nmanifest_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n";
     let yeni_lock = "kilit_surumu = 1\nmanifest_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n";
 
@@ -75,7 +79,10 @@ fn islem_kurtarma_sekiz_cokme_noktasi() {
         }
 
         let _ = islem_kurtar(&pdir).unwrap();
-        assert!(!idir.exists(), "nokta={nokta} sonrası .kadir_islem kalmamalı");
+        assert!(
+            !idir.exists(),
+            "nokta={nokta} sonrası .kadir_islem kalmamalı"
+        );
 
         let son_toml = std::fs::read_to_string(pdir.join("kadir.toml")).unwrap();
         let son_lock = std::fs::read_to_string(pdir.join("kadir.lock")).unwrap();
@@ -83,8 +90,14 @@ fn islem_kurtarma_sekiz_cokme_noktasi() {
             assert_eq!(son_toml, eski_toml, "nokta={nokta} eski toml korunmalı");
             assert_eq!(son_lock, eski_lock, "nokta={nokta} eski lock korunmalı");
         } else {
-            assert_eq!(son_toml, yeni_toml, "nokta={nokta} tamamlanmış toml korunmalı");
-            assert_eq!(son_lock, yeni_lock, "nokta={nokta} tamamlanmış lock korunmalı");
+            assert_eq!(
+                son_toml, yeni_toml,
+                "nokta={nokta} tamamlanmış toml korunmalı"
+            );
+            assert_eq!(
+                son_lock, yeni_lock,
+                "nokta={nokta} tamamlanmış lock korunmalı"
+            );
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
@@ -270,6 +283,115 @@ fn deterministik_fuzz_ayristiricilar_paniksiz() {
         let _ = guvenli_targz_ac(&arsiv_yolu, &sha, &hedef);
         let _ = std::fs::remove_dir_all(&hedef);
     }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn iki_projeli_ortak_onbellek_temizle_koruma_testi() {
+    let _guard = KADIR_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = gecici_dizin("iki_proje");
+    let kh = tmp.join("kadir_home");
+    let p1 = tmp.join("proje1");
+    let p2 = tmp.join("proje2");
+    for (p, ad) in [(&p1, "proje1"), (&p2, "proje2")] {
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(
+            p.join("kadir.toml"),
+            format!("[paket]\nad = \"{ad}\"\nsurum = \"0.1.0\"\ntur = \"konsol\"\ngiris = \"src/ana.ak\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("src/ana.ak"),
+            "\"ornek-matematik\" kütüphanesini mat olarak kullan.\nmat kütüphanesindeki topla işini 10 ve 20 ile yap, sonucu toplam olarak aklında tut.\ntoplam de.\n",
+        )
+        .unwrap();
+    }
+
+    let (kp, pk) = ed25519_test_anahtari();
+    let mut guven = GuvenKoku::yeni("test.kadir.org");
+    guven.anahtar_ekle("k1", pk, false);
+    let (gz, arsiv_sha, agac_sha) = paket_targz_olustur(
+        &tmp,
+        "ornek-matematik",
+        "org.kadir.matematik",
+        "1.2.0",
+        "",
+        "topla diye bir iş oluştur:\n    birinci ve ikinci sayıları al.\n    birinci + ikinci sonucunu geri ver.\ntamamdır.\ntopla işini dışarıya aç.\n",
+    );
+    let simdi = 1_700_000_000u64;
+    let json = format!(
+        "{{\"bicim_surumu\":1,\"ad\":\"ornek-matematik\",\"kimlik\":\"org.kadir.matematik\",\"indeks_surumu\":1,\"olusturulma_zamani\":{simdi},\"gecerlilik_sonu\":{},\"surumler\":[{{\"surum\":\"1.2.0\",\"kaldirildi\":false,\"kadir_surumu\":\">=0.1.0\",\"arsiv_sha256\":\"{arsiv_sha}\",\"agac_sha256\":\"{agac_sha}\",\"arsiv_boyutu\":{},\"bagimliliklar\":[]}}]}}",
+        simdi + 86_400,
+        gz.len()
+    )
+    .into_bytes();
+    let sig = imzala_indeks(&kp, "k1", "test.kadir.org", "ornek-matematik", &json);
+    let mut routes = std::collections::HashMap::new();
+    routes.insert("/indeks/ornek-matematik.json".into(), (200, json));
+    routes.insert("/indeks/ornek-matematik.json.sig".into(), (200, sig));
+    routes.insert("/paketler/ornek-matematik/1.2.0.tar.gz".into(), (200, gz));
+
+    let sunucu = TestSunucusu::baslat(&tmp, "iki_proje", routes);
+    unsafe {
+        std::env::set_var("KADIR_HOME", &kh);
+    }
+
+    let b1 = PaketCliBaglam {
+        proje_dir: p1.clone(),
+        depo_url: sunucu.temel_url.clone(),
+        guven_koku: guven.clone(),
+        ozel_test_ca_pem: Some(sunucu.ca_pem.clone()),
+        simdi_unix_sn: Some(simdi + 10),
+        etkilesimli_girdi_izinli: false,
+        test_islem_hata: None,
+    };
+    let mut b2 = b1.clone();
+    b2.proje_dir = p2.clone();
+
+    // 1. Birinci proje paketi indirir ve kilitler
+    komutu_calistir(
+        &[
+            "ekle".into(),
+            "ornek-matematik".into(),
+            "@1.2.0".into(),
+            "--onayla".into(),
+        ],
+        &b1,
+    )
+    .unwrap();
+
+    // 2. İkinci proje aynı paketi ekler ve sunucu kapatıldıktan sonra çevrimdışı derlenir
+    komutu_calistir(
+        &[
+            "ekle".into(),
+            "ornek-matematik".into(),
+            "@1.2.0".into(),
+            "--onayla".into(),
+        ],
+        &b2,
+    )
+    .unwrap();
+    sunucu.kapat();
+
+    // 3. Birinci proje paketi kaldırır ve varsayılan temizleme çalıştırır
+    komutu_calistir(&["kaldır".into(), "ornek-matematik".into()], &b1).unwrap();
+    let temiz_cikti = komutu_calistir(&["temizle".into(), "--onayla".into()], &b1).unwrap();
+    assert!(temiz_cikti.contains("varsayılan modda silinmez"));
+
+    // 4. İkinci projenin çevrimdışı derlemesi ve çalıştırması bozulmamış olmalı
+    let kur2 = komutu_calistir(&["kur".into(), "--cevrimdisi".into()], &b2).unwrap();
+    assert!(kur2.contains("Çevrimdışı doğrulandı: 1 kilitli paket hazır"));
+    let (_, ir) = compile_to_ir_with_trust(&p2.join("src/ana.ak"), &guven).unwrap();
+    let obj = CraneliftBackend.emit_object(&ir, &Triple::host()).unwrap();
+    let elf = tmp.join("p2_elf");
+    link_executable(&obj, &elf).unwrap();
+    let run_out = Command::new(&elf)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "30");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
