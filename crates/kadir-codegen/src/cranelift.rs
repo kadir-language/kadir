@@ -275,6 +275,11 @@ struct RuntimeFuncs {
     kayit_alan_yaz: FuncId,
     kayit_benzersiz: FuncId,
     kayit_alt_ac: FuncId,
+    durum_yeni: FuncId,
+    durum_alan_al: FuncId,
+    durum_alan_yaz: FuncId,
+    yaz_durum: FuncId,
+    yaz_parca_durum: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -590,6 +595,23 @@ impl RuntimeFuncs {
             )?,
             kayit_benzersiz: decl("kadir_kayit_benzersiz", vec![ptr], Some(ptr))?,
             kayit_alt_ac: decl("kadir_kayit_alt_kayit_ac", vec![ptr, types::I32], Some(ptr))?,
+            durum_yeni: decl(
+                "kadir_durum_yeni",
+                vec![types::I32, types::I16, types::I16, ptr],
+                Some(ptr),
+            )?,
+            durum_alan_al: decl(
+                "kadir_durum_alan_al",
+                vec![ptr, types::I32],
+                Some(types::I64),
+            )?,
+            durum_alan_yaz: decl(
+                "kadir_durum_alan_yaz",
+                vec![ptr, types::I32, types::I64],
+                Some(ptr),
+            )?,
+            yaz_durum: decl("kadir_yaz_durum", vec![ptr], None)?,
+            yaz_parca_durum: decl("kadir_yaz_parca_durum", vec![ptr], None)?,
         })
     }
 }
@@ -646,9 +668,13 @@ fn cl_ty(t: Ty, ptr: ClType) -> ClType {
         Ty::I64 => types::I64,
         Ty::F64 => types::F64,
         Ty::Bool => types::I8,
-        Ty::Str | Ty::List { .. } | Ty::Dict { .. } | Ty::Json | Ty::HttpResp | Ty::Record(_) => {
-            ptr
-        }
+        Ty::Str
+        | Ty::List { .. }
+        | Ty::Dict { .. }
+        | Ty::Json
+        | Ty::HttpResp
+        | Ty::Record(_)
+        | Ty::Enum(_) => ptr,
     }
 }
 
@@ -660,7 +686,8 @@ fn to_u64(b: &mut FunctionBuilder, v: Value, ty: Ty) -> Value {
         | Ty::Dict { .. }
         | Ty::Json
         | Ty::HttpResp
-        | Ty::Record(_) => v,
+        | Ty::Record(_)
+        | Ty::Enum(_) => v,
         Ty::F64 => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
         Ty::Bool => b.ins().uextend(types::I64, v),
     }
@@ -674,7 +701,8 @@ fn from_u64(b: &mut FunctionBuilder, v: Value, ty: Ty) -> Value {
         | Ty::Dict { .. }
         | Ty::Json
         | Ty::HttpResp
-        | Ty::Record(_) => v,
+        | Ty::Record(_)
+        | Ty::Enum(_) => v,
         Ty::F64 => b.ins().bitcast(types::F64, MemFlagsData::new(), v),
         Ty::Bool => b.ins().ireduce(types::I8, v),
     }
@@ -828,6 +856,11 @@ fn emit_func(
     let f_kayit_alan_yaz = obj.declare_func_in_func(rt.kayit_alan_yaz, b.func);
     let f_kayit_benzersiz = obj.declare_func_in_func(rt.kayit_benzersiz, b.func);
     let f_kayit_alt_ac = obj.declare_func_in_func(rt.kayit_alt_ac, b.func);
+    let f_durum_yeni = obj.declare_func_in_func(rt.durum_yeni, b.func);
+    let f_durum_alan_al = obj.declare_func_in_func(rt.durum_alan_al, b.func);
+    let f_durum_alan_yaz = obj.declare_func_in_func(rt.durum_alan_yaz, b.func);
+    let f_yaz_durum = obj.declare_func_in_func(rt.yaz_durum, b.func);
+    let f_yaz_parca_durum = obj.declare_func_in_func(rt.yaz_parca_durum, b.func);
     let f_users: Vec<cranelift_codegen::ir::FuncRef> = user_funcs
         .iter()
         .map(|(fid, _)| obj.declare_func_in_func(*fid, b.func))
@@ -954,7 +987,8 @@ fn emit_func(
                         | Ty::Dict { .. }
                         | Ty::Json
                         | Ty::HttpResp
-                        | Ty::Record(_) => {
+                        | Ty::Record(_)
+                        | Ty::Enum(_) => {
                             let call = b.ins().call(f_esit, &[va, vb]);
                             let eq = b.inst_results(call)[0];
                             if matches!(op, CmpKind::Ne) {
@@ -1101,6 +1135,9 @@ fn emit_func(
                         Ty::Record(_) => {
                             b.ins().call(f_yaz_json, &[val]);
                         }
+                        Ty::Enum(_) => {
+                            b.ins().call(f_yaz_durum, &[val]);
+                        }
                     }
                 }
                 Inst::PrintPart { ty, src } => {
@@ -1136,6 +1173,9 @@ fn emit_func(
                         }
                         Ty::Record(_) => {
                             b.ins().call(f_yaz_parca_json, &[val]);
+                        }
+                        Ty::Enum(_) => {
+                            b.ins().call(f_yaz_parca_durum, &[val]);
                         }
                     }
                 }
@@ -2160,6 +2200,66 @@ fn emit_func(
                     let call = b.ins().call(f_kayit_alt_ac, &[pv, fi]);
                     regs[dst.0 as usize] = Some(b.inst_results(call)[0]);
                 }
+                Inst::EnumNew {
+                    dst,
+                    enum_id,
+                    tag,
+                    elem_kinds,
+                } => {
+                    let tip_ptr = if elem_kinds.is_empty() {
+                        b.ins().iconst(ptr, 0)
+                    } else {
+                        let slot =
+                            b.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                                cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                                elem_kinds.len() as u32,
+                                0,
+                            ));
+                        let addr = b.ins().stack_addr(ptr, slot, 0);
+                        for (idx, ek) in elem_kinds.iter().enumerate() {
+                            let kv = b.ins().iconst(types::I8, *ek as i64);
+                            b.ins().store(MemFlagsData::new(), kv, addr, idx as i32);
+                        }
+                        addr
+                    };
+                    let eid = b.ins().iconst(types::I32, *enum_id as i64);
+                    let tag_v = b.ins().iconst(types::I16, *tag as i64);
+                    let n = b.ins().iconst(types::I16, elem_kinds.len() as i64);
+                    let call = b.ins().call(f_durum_yeni, &[eid, tag_v, n, tip_ptr]);
+                    regs[dst.0 as usize] = Some(b.inst_results(call)[0]);
+                }
+                Inst::EnumSetReg {
+                    dst,
+                    enum_val,
+                    field_idx,
+                    item,
+                    item_ty,
+                } => {
+                    let dv = regs[enum_val.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let fi = b.ins().iconst(types::I32, *field_idx as i64);
+                    let iv = regs[item.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let u = to_u64(&mut b, iv, *item_ty);
+                    let call = b.ins().call(f_durum_alan_yaz, &[dv, fi, u]);
+                    regs[dst.0 as usize] = Some(b.inst_results(call)[0]);
+                }
+                Inst::EnumTag { dst, enum_val } => {
+                    let dv = regs[enum_val.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let raw16 = b.ins().load(types::I16, MemFlagsData::new(), dv, 12);
+                    let tag64 = b.ins().uextend(types::I64, raw16);
+                    regs[dst.0 as usize] = Some(tag64);
+                }
+                Inst::EnumField {
+                    dst,
+                    enum_val,
+                    field_idx,
+                    field_ty,
+                } => {
+                    let dv = regs[enum_val.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let fi = b.ins().iconst(types::I32, *field_idx as i64);
+                    let call = b.ins().call(f_durum_alan_al, &[dv, fi]);
+                    let raw = b.inst_results(call)[0];
+                    regs[dst.0 as usize] = Some(from_u64(&mut b, raw, *field_ty));
+                }
             }
         }
         match &blk.term {
@@ -2212,7 +2312,8 @@ fn emit_func(
                     | Ty::Dict { .. }
                     | Ty::Json
                     | Ty::HttpResp
-                    | Ty::Record(_),
+                    | Ty::Record(_)
+                    | Ty::Enum(_),
                 ) => {
                     let z = b.ins().iconst(ptr, 0);
                     b.ins().return_(&[z]);
