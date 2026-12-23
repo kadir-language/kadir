@@ -40,6 +40,11 @@ export default defineConfig({
       customCss: ['./src/styles/custom.css'],
       head: [
         {
+          tag: 'script',
+          content:
+            "try{localStorage.setItem('starlight-theme','dark');document.documentElement.dataset.theme='dark';}catch(e){}",
+        },
+        {
           tag: 'meta',
           attrs: { property: 'og:image', content: 'https://kadir-language.github.io/og-image.svg' },
         },
