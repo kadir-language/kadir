@@ -1962,3 +1962,114 @@ alias_sozluk["elma"] de.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uctan_uca_enum_adt_kayit_modul_ve_cow() {
+    let dir = std::env::temp_dir().join(format!(
+        "kadir_enum_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mod_ak = dir.join("sekiller.ak");
+    std::fs::write(
+        &mod_ak,
+        r#"
+durum Renk:
+    Kırmızı
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+Renk türünü dışarıya aç.
+
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+    Dikdörtgen(genişlik: ondalıklı sayı, yükseklik: ondalıklı sayı)
+    Renkli(renk: Renk, etiket: metin)
+tamamdır.
+Şekil türünü dışarıya aç.
+"#,
+    )
+    .unwrap();
+
+    let ana_ak = dir.join("ana.ak");
+    let exe = dir.join("ana_exe");
+    std::fs::write(
+        &ana_ak,
+        r#"
+sekiller kütüphanesini sk olarak kullan.
+
+kutu diye bir tür tanımla:
+    ad metin türünde olsun.
+    şekil sk kütüphanesindeki Şekil türünde olsun.
+tamamdır.
+
+yansıt diye bir iş oluştur: s sayıyı al.
+    s sonucunu geri ver.
+tamamdır.
+
+s1 sk::Şekil::Daire(yarıçap: 2.5) olsun.
+s2 sk::Şekil::Dikdörtgen(3.0, 4.0) olsun.
+s3 sk::Şekil::Nokta olsun.
+s4 diye bir sk kütüphanesindeki Şekil'in Renkli durumunu oluştur:
+    renk'i sk::Renk::Rgb(r: 10, g: 20, b: 30) olsun.
+    etiket'i "güneş" olsun.
+tamamdır.
+s5 diye bir sk kütüphanesindeki Şekil'in Nokta durumunu oluştur.
+
+k1 diye bir kutu oluştur:
+    adı "kutu1" olsun.
+    şekili s4 olsun.
+tamamdır.
+
+yansıt işini s4 ile yap, sonucu kopya_tmp olarak aklında tut.
+sabit kopya kopya_tmp olsun.
+
+liste [s1, s2, s3] olsun.
+soz boş sözlük olsun.
+soz["ilk"] s4 olsun.
+
+s3 s5'e eşit mi? öyleyse: "doğru" de. değilse: "yanlış" de. tamamdır.
+s1 s2'ye eşit mi? öyleyse: "doğru" de. değilse: "yanlış" de. tamamdır.
+s4 kopya'ya eşit mi? öyleyse: "doğru" de. değilse: "yanlış" de. tamamdır.
+s1 s3'ten farklı mı? öyleyse: "doğru" de. değilse: "yanlış" de. tamamdır.
+k1'in şekili s4'e eşit mi? öyleyse: "doğru" de. değilse: "yanlış" de. tamamdır.
+liste'nin eleman sayısı de.
+soz'un eleman sayısı de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args([
+            "derle",
+            ana_ak.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "doğru\nyanlış\ndoğru\ndoğru\ndoğru\n3\n1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
