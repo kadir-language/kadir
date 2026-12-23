@@ -25,6 +25,7 @@ pub enum Ty {
     WsConn,
     DbConn,
     Kayit(u32),
+    Enum(u32),
     /// Boş liste/sözlük gibi henüz eleman türü belirlenmemiş yer tutucu.
     Bilinmeyen,
     /// Hata zehri: art arda hata üretmemek için.
@@ -82,6 +83,7 @@ impl Ty {
             Ty::WsConn => "WebSocket bağlantısı".into(),
             Ty::DbConn => "veritabanı bağlantısı".into(),
             Ty::Kayit(id) => format!("kayıt(#{id})"),
+            Ty::Enum(id) => format!("durum(#{id})"),
             Ty::Bilinmeyen => "belirsiz tür".into(),
             Ty::Hata => "hatalı değer".into(),
         }
@@ -92,9 +94,31 @@ impl Ty {
     pub fn is_heap(&self) -> bool {
         matches!(
             self,
-            Ty::Metin | Ty::Liste(_) | Ty::Sozluk(_, _) | Ty::Json | Ty::HttpResp | Ty::Kayit(_)
+            Ty::Metin
+                | Ty::Liste(_)
+                | Ty::Sozluk(_, _)
+                | Ty::Json
+                | Ty::HttpResp
+                | Ty::Kayit(_)
+                | Ty::Enum(_)
         )
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumVariantSchema {
+    pub tag: u16,
+    pub name: String,
+    pub key: String,
+    pub fields: Vec<RecordFieldSchema>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumSchema {
+    pub id: u32,
+    pub name: String,
+    pub key: String,
+    pub variants: Vec<EnumVariantSchema>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -222,6 +246,12 @@ pub enum TExprKind {
         target: Box<TExpr>,
         field_idx: u32,
         field_ty: Ty,
+    },
+    EnumNew {
+        enum_id: u32,
+        tag: u16,
+        field_types: Vec<Ty>,
+        values: Vec<TExpr>,
     },
 }
 
@@ -534,6 +564,7 @@ pub struct TProgram {
     pub stmts: Vec<TStmt>,
     pub funcs: Vec<TFunc>,
     pub records: Vec<RecordSchema>,
+    pub enums: Vec<EnumSchema>,
 }
 
 pub struct CheckResult {
@@ -563,8 +594,10 @@ struct ModuleScope {
     _display_name: String,
     local_funcs: HashMap<String, String>,
     local_records: HashMap<String, u32>,
+    local_enums: HashMap<String, u32>,
     exported_funcs: HashMap<String, String>,
     exported_records: HashMap<String, u32>,
+    exported_enums: HashMap<String, u32>,
     imported: HashMap<String, usize>,
 }
 
@@ -580,6 +613,7 @@ struct FuncRegistry {
     states: Vec<InstState>,
     funcs: Vec<Option<TFunc>>,
     records: Vec<RecordSchema>,
+    enums: Vec<EnumSchema>,
     mod_scopes: Vec<ModuleScope>,
 }
 
@@ -607,6 +641,7 @@ pub fn check_with_module_graph(
         states: Vec::new(),
         funcs: Vec::new(),
         records: Vec::new(),
+        enums: Vec::new(),
         mod_scopes: Vec::with_capacity(modules.len() + 1),
     };
     let mut diags = Vec::new();
@@ -626,8 +661,15 @@ pub fn check_with_module_graph(
         global_id: u32,
         unit_idx: usize,
     }
+    struct RawEnumDef {
+        name: Ident,
+        variants: Vec<kadir_syntax::ast::EnumVariantDef>,
+        global_id: u32,
+        unit_idx: usize,
+    }
     let mut all_top_stmts: Vec<Vec<Stmt>> = vec![Vec::new(); total_units];
     let mut raw_records: Vec<RawRecDef> = Vec::new();
+    let mut raw_enums: Vec<RawEnumDef> = Vec::new();
 
     for unit_idx in 0..total_units {
         let (unit_prog, display_name) = if unit_idx < modules.len() {
@@ -698,7 +740,9 @@ pub fn check_with_module_graph(
                     }
                 }
                 StmtKind::RecordDef { name, fields } => {
-                    if ms.local_records.contains_key(&name.key) {
+                    if ms.local_records.contains_key(&name.key)
+                        || ms.local_enums.contains_key(&name.key)
+                    {
                         diags.push(err(
                             "K0350",
                             name.span,
@@ -716,6 +760,35 @@ pub fn check_with_module_graph(
                         raw_records.push(RawRecDef {
                             name: name.clone(),
                             fields: fields.clone(),
+                            global_id,
+                            unit_idx,
+                        });
+                    }
+                }
+                StmtKind::EnumDef { name, variants } => {
+                    if ms.local_records.contains_key(&name.key)
+                        || ms.local_enums.contains_key(&name.key)
+                    {
+                        diags.push(err(
+                            "K0350",
+                            name.span,
+                            format!(
+                                "`{}` adında bir tür veya durum zaten tanımlanmış.",
+                                name.text
+                            ),
+                        ));
+                    } else {
+                        let global_id = reg.enums.len() as u32;
+                        ms.local_enums.insert(name.key.clone(), global_id);
+                        reg.enums.push(EnumSchema {
+                            id: global_id,
+                            name: name.text.clone(),
+                            key: name.key.clone(),
+                            variants: Vec::new(),
+                        });
+                        raw_enums.push(RawEnumDef {
+                            name: name.clone(),
+                            variants: variants.clone(),
                             global_id,
                             unit_idx,
                         });
@@ -747,6 +820,8 @@ pub fn check_with_module_graph(
                 ExportKind::Record => {
                     if let Some(&rid) = ms.local_records.get(&name.key) {
                         ms.exported_records.insert(name.key.clone(), rid);
+                    } else if let Some(&eid) = ms.local_enums.get(&name.key) {
+                        ms.exported_enums.insert(name.key.clone(), eid);
                     } else {
                         diags.push(err(
                             "K0363",
@@ -788,6 +863,56 @@ pub fn check_with_module_graph(
             });
         }
         reg.records[rr.global_id as usize].fields = resolved_fields;
+    }
+
+    // Durum (enum) varyant ve alan türlerini çözümle
+    for re in &raw_enums {
+        let mut seen_vars: HashMap<String, Span> = HashMap::new();
+        let mut resolved_variants = Vec::with_capacity(re.variants.len());
+        for v in &re.variants {
+            if seen_vars.contains_key(&v.name.key) {
+                diags.push(err(
+                    "K0371",
+                    v.name.span,
+                    format!(
+                        "`{}` durumunda `{}` seçeneği birden fazla kez tanımlanmış.",
+                        re.name.text, v.name.text
+                    ),
+                ));
+                continue;
+            }
+            seen_vars.insert(v.name.key.clone(), v.name.span);
+            let mut seen_fields: HashMap<String, Span> = HashMap::new();
+            let mut resolved_fields = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                if seen_fields.contains_key(&f.name.key) {
+                    diags.push(err(
+                        "K0351",
+                        f.name.span,
+                        format!(
+                            "`{}::{}` durumunda `{}` alanı birden fazla kez tanımlanmış.",
+                            re.name.text, v.name.text, f.name.text
+                        ),
+                    ));
+                    continue;
+                }
+                seen_fields.insert(f.name.key.clone(), f.name.span);
+                let ty = resolve_type_expr(&f.ty, re.unit_idx, &reg.mod_scopes, f.span, &mut diags);
+                resolved_fields.push(RecordFieldSchema {
+                    name: f.name.text.clone(),
+                    key: f.name.key.clone(),
+                    ty,
+                });
+            }
+            let tag = resolved_variants.len() as u16;
+            resolved_variants.push(EnumVariantSchema {
+                tag,
+                name: v.name.text.clone(),
+                key: v.name.key.clone(),
+                fields: resolved_fields,
+            });
+        }
+        reg.enums[re.global_id as usize].variants = resolved_variants;
     }
 
     // Doğrudan veya dolaylı sonsuz boyutlu kayıt döngüsü denetimi (A -> B -> A)
@@ -852,12 +977,14 @@ pub fn check_with_module_graph(
     let final_diags = c.diags;
     let funcs = reg.funcs.into_iter().flatten().collect();
     let records = reg.records;
+    let enums = reg.enums;
     CheckResult {
         program: TProgram {
             vars: final_vars,
             stmts: all_stmts,
             funcs,
             records,
+            enums,
         },
         diagnostics: final_diags,
     }
@@ -956,6 +1083,23 @@ fn resolve_type_expr(
             Box::new(resolve_type_expr(v, unit_idx, mod_scopes, _span, diags)),
         ),
         TypeExpr::Kayit { module, name } => {
+            if let Some(m_id) = module {
+                let ms = &mod_scopes[unit_idx];
+                if let Some(&target_idx) = ms.imported.get(&m_id.key) {
+                    let target_ms = &mod_scopes[target_idx];
+                    if let Some(&rid) = target_ms.exported_records.get(&name.key) {
+                        return Ty::Kayit(rid);
+                    }
+                    if let Some(&eid) = target_ms.exported_enums.get(&name.key) {
+                        return Ty::Enum(eid);
+                    }
+                }
+            } else {
+                let ms = &mod_scopes[unit_idx];
+                if let Some(&eid) = ms.local_enums.get(&name.key) {
+                    return Ty::Enum(eid);
+                }
+            }
             match resolve_record_ref(module.as_ref(), name, unit_idx, mod_scopes, diags) {
                 Some(rid) => Ty::Kayit(rid),
                 None => Ty::Hata,
@@ -3948,6 +4092,53 @@ impl<'a> Checker<'a> {
                     span: s.span,
                 })
             }
+            StmtKind::EnumDef { .. } => None,
+            StmtKind::EnumCreate {
+                var,
+                module,
+                enum_type,
+                variant,
+                fields,
+            } => {
+                if let Some(b) = self.lookup(&var.key) {
+                    let line = self.line_of(b.def_span);
+                    let shown = self.vars[b.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0303",
+                        var.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Başka bir ad kullan."
+                        ),
+                    ));
+                    return None;
+                }
+                let enum_expr = self.check_enum_create_block(
+                    module.as_ref(),
+                    enum_type,
+                    variant,
+                    fields,
+                    s.span,
+                )?;
+                let vid = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: var.text.clone(),
+                    ty: enum_expr.ty.clone(),
+                    readonly: false,
+                    is_const: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    var.key.clone(),
+                    Binding {
+                        id: vid,
+                        def_span: var.span,
+                    },
+                );
+                self.dead.remove(&var.key);
+                Some(TStmt {
+                    kind: TStmtKind::Define(vid, enum_expr),
+                    span: s.span,
+                })
+            }
             StmtKind::FieldUpdate {
                 target,
                 chain,
@@ -3996,6 +4187,353 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn resolve_enum_ref(&mut self, module: Option<&Ident>, name: &Ident) -> Option<u32> {
+        let ms = &self.reg.mod_scopes[self.cur_mod];
+        if let Some(m_id) = module {
+            let Some(&target_idx) = ms.imported.get(&m_id.key) else {
+                self.diags.push(err(
+                    "K0361",
+                    m_id.span,
+                    format!("`{}` kütüphanesi bu dosyada kullanılmamış.", m_id.text),
+                ));
+                return None;
+            };
+            let target_ms = &self.reg.mod_scopes[target_idx];
+            if let Some(&eid) = target_ms.exported_enums.get(&name.key) {
+                Some(eid)
+            } else if target_ms.local_enums.contains_key(&name.key) {
+                self.diags.push(err(
+                    "K0364",
+                    name.span,
+                    format!(
+                        "`{}` kütüphanesindeki `{}` durumu dışarıya açılmamış.",
+                        m_id.text, name.text
+                    ),
+                ));
+                None
+            } else {
+                self.diags.push(err(
+                    "K0372",
+                    name.span,
+                    format!(
+                        "`{}` kütüphanesinde `{}` adında bir durum yok.",
+                        m_id.text, name.text
+                    ),
+                ));
+                None
+            }
+        } else if let Some(&eid) = ms.local_enums.get(&name.key) {
+            Some(eid)
+        } else {
+            self.diags.push(err(
+                "K0372",
+                name.span,
+                format!("`{}` adında tanımlı bir durum türü yok.", name.text),
+            ));
+            None
+        }
+    }
+
+    fn check_enum_create_block(
+        &mut self,
+        module: Option<&Ident>,
+        enum_type: &Ident,
+        variant: &Ident,
+        fields: &[RecordFieldInit],
+        span: Span,
+    ) -> Option<TExpr> {
+        let eid = self.resolve_enum_ref(module, enum_type)?;
+        let schema = self.reg.enums[eid as usize].clone();
+        let Some(var_schema) = schema
+            .variants
+            .iter()
+            .find(|v| v.key == variant.key)
+            .cloned()
+        else {
+            self.diags.push(err(
+                "K0373",
+                variant.span,
+                format!(
+                    "`{}` durumunda `{}` adında bir seçenek yok.",
+                    schema.name, variant.text
+                ),
+            ));
+            return None;
+        };
+        let mut by_idx: Vec<Option<TExpr>> = vec![None; var_schema.fields.len()];
+        let mut ok = true;
+        for f in fields {
+            let keys: Vec<String> = var_schema.fields.iter().map(|rf| rf.key.clone()).collect();
+            let (fspan, surface) = match &f.field_ref {
+                WordRef::Word(id) => (id.span, id.text.clone()),
+                WordRef::Apostrophe { word, span, .. } => (*span, word.text.clone()),
+            };
+            let idx = match morph::resolve_field_word(&surface, &keys) {
+                ResolveResult::Unique(c) => {
+                    var_schema.fields.iter().position(|rf| rf.key == c.stem_key)
+                }
+                ResolveResult::Ambiguous(_) | ResolveResult::NotFound { .. } => None,
+            };
+            let Some(i) = idx else {
+                self.diags.push(err(
+                    "K0357",
+                    fspan,
+                    format!(
+                        "`{}::{}` seçeneğinde `{surface}` adında bir alan yok.",
+                        schema.name, var_schema.name
+                    ),
+                ));
+                ok = false;
+                continue;
+            };
+            if by_idx[i].is_some() {
+                self.diags.push(err(
+                    "K0358",
+                    fspan,
+                    format!(
+                        "`{}` alanı birden fazla kez verildi.",
+                        var_schema.fields[i].name
+                    ),
+                ));
+                ok = false;
+                continue;
+            }
+            let expected_ty = var_schema.fields[i].ty.clone();
+            let mut val = match &f.value {
+                RecordFieldInitValue::Expr(e) => self.expr(e),
+                RecordFieldInitValue::Nested {
+                    module,
+                    record_type,
+                    fields,
+                } => match self.build_record_new(module.as_ref(), record_type, fields, f.span) {
+                    Some(ne) => ne,
+                    None => {
+                        ok = false;
+                        continue;
+                    }
+                },
+            };
+            if val.ty == Ty::Hata {
+                ok = false;
+                continue;
+            }
+            if expected_ty == Ty::Ondalik && val.ty == Ty::Tam {
+                val = Self::widen(val);
+            }
+            if val.ty != expected_ty {
+                self.diags.push(terr(
+                    "K0355",
+                    val.span,
+                    format!(
+                        "`{}` alanı `{}` türünde olmalı ama `{}` var.",
+                        var_schema.fields[i].name,
+                        self.ty_ad(&expected_ty),
+                        self.ty_ad(&val.ty)
+                    ),
+                ));
+                ok = false;
+                continue;
+            }
+            by_idx[i] = Some(val);
+        }
+        let mut values = Vec::with_capacity(var_schema.fields.len());
+        let mut field_types = Vec::with_capacity(var_schema.fields.len());
+        for (i, slot) in by_idx.into_iter().enumerate() {
+            if let Some(v) = slot {
+                field_types.push(var_schema.fields[i].ty.clone());
+                values.push(v);
+            } else {
+                self.diags.push(err(
+                    "K0359",
+                    span,
+                    format!(
+                        "`{}::{}` oluşturulurken `{}` alanı eksik bırakıldı.",
+                        schema.name, var_schema.name, var_schema.fields[i].name
+                    ),
+                ));
+                ok = false;
+            }
+        }
+        if !ok {
+            return None;
+        }
+        Some(TExpr {
+            kind: TExprKind::EnumNew {
+                enum_id: eid,
+                tag: var_schema.tag,
+                field_types,
+                values,
+            },
+            ty: Ty::Enum(eid),
+            span,
+        })
+    }
+
+    fn check_enum_expr(
+        &mut self,
+        module: Option<&Ident>,
+        enum_type: &Ident,
+        variant: &Ident,
+        args: &[kadir_syntax::ast::EnumArgInit],
+        span: Span,
+    ) -> Option<TExpr> {
+        let eid = self.resolve_enum_ref(module, enum_type)?;
+        let schema = self.reg.enums[eid as usize].clone();
+        let Some(var_schema) = schema
+            .variants
+            .iter()
+            .find(|v| v.key == variant.key)
+            .cloned()
+        else {
+            self.diags.push(err(
+                "K0373",
+                variant.span,
+                format!(
+                    "`{}` durumunda `{}` adında bir seçenek yok.",
+                    schema.name, variant.text
+                ),
+            ));
+            return None;
+        };
+        let has_named = args.iter().any(|a| a.name.is_some());
+        let has_pos = args.iter().any(|a| a.name.is_none());
+        if has_named && has_pos {
+            self.diags.push(err(
+                "K0357",
+                span,
+                "Durum argümanlarında adlandırılmış ve sırasal biçimi karıştıramazsın.",
+            ));
+            return None;
+        }
+        let mut by_idx: Vec<Option<TExpr>> = vec![None; var_schema.fields.len()];
+        let mut ok = true;
+        if has_named {
+            for a in args {
+                let n = a.name.as_ref().unwrap();
+                let Some(i) = var_schema.fields.iter().position(|rf| rf.key == n.key) else {
+                    self.diags.push(err(
+                        "K0357",
+                        n.span,
+                        format!(
+                            "`{}::{}` seçeneğinde `{}` adında bir alan yok.",
+                            schema.name, var_schema.name, n.text
+                        ),
+                    ));
+                    ok = false;
+                    continue;
+                };
+                if by_idx[i].is_some() {
+                    self.diags.push(err(
+                        "K0358",
+                        n.span,
+                        format!(
+                            "`{}` alanı birden fazla kez verildi.",
+                            var_schema.fields[i].name
+                        ),
+                    ));
+                    ok = false;
+                    continue;
+                }
+                let expected_ty = var_schema.fields[i].ty.clone();
+                let mut val = self.expr(&a.value);
+                if val.ty == Ty::Hata {
+                    ok = false;
+                    continue;
+                }
+                if expected_ty == Ty::Ondalik && val.ty == Ty::Tam {
+                    val = Self::widen(val);
+                }
+                if val.ty != expected_ty {
+                    self.diags.push(terr(
+                        "K0355",
+                        val.span,
+                        format!(
+                            "`{}` alanı `{}` türünde olmalı ama `{}` var.",
+                            var_schema.fields[i].name,
+                            self.ty_ad(&expected_ty),
+                            self.ty_ad(&val.ty)
+                        ),
+                    ));
+                    ok = false;
+                    continue;
+                }
+                by_idx[i] = Some(val);
+            }
+        } else {
+            if args.len() > var_schema.fields.len() {
+                self.diags.push(err(
+                    "K0357",
+                    span,
+                    format!(
+                        "`{}::{}` seçeneği {} alan bekliyor ama {} argüman verdin.",
+                        schema.name,
+                        var_schema.name,
+                        var_schema.fields.len(),
+                        args.len()
+                    ),
+                ));
+                return None;
+            }
+            for (i, a) in args.iter().enumerate() {
+                let expected_ty = var_schema.fields[i].ty.clone();
+                let mut val = self.expr(&a.value);
+                if val.ty == Ty::Hata {
+                    ok = false;
+                    continue;
+                }
+                if expected_ty == Ty::Ondalik && val.ty == Ty::Tam {
+                    val = Self::widen(val);
+                }
+                if val.ty != expected_ty {
+                    self.diags.push(terr(
+                        "K0355",
+                        val.span,
+                        format!(
+                            "`{}` alanı `{}` türünde olmalı ama `{}` var.",
+                            var_schema.fields[i].name,
+                            self.ty_ad(&expected_ty),
+                            self.ty_ad(&val.ty)
+                        ),
+                    ));
+                    ok = false;
+                    continue;
+                }
+                by_idx[i] = Some(val);
+            }
+        }
+        let mut values = Vec::with_capacity(var_schema.fields.len());
+        let mut field_types = Vec::with_capacity(var_schema.fields.len());
+        for (i, slot) in by_idx.into_iter().enumerate() {
+            if let Some(v) = slot {
+                field_types.push(var_schema.fields[i].ty.clone());
+                values.push(v);
+            } else {
+                self.diags.push(err(
+                    "K0359",
+                    span,
+                    format!(
+                        "`{}::{}` oluşturulurken `{}` alanı eksik bırakıldı.",
+                        schema.name, var_schema.name, var_schema.fields[i].name
+                    ),
+                ));
+                ok = false;
+            }
+        }
+        if !ok {
+            return None;
+        }
+        Some(TExpr {
+            kind: TExprKind::EnumNew {
+                enum_id: eid,
+                tag: var_schema.tag,
+                field_types,
+                values,
+            },
+            ty: Ty::Enum(eid),
+            span,
+        })
+    }
+
     fn ty_ad(&self, ty: &Ty) -> String {
         match ty {
             Ty::Kayit(id) => self
@@ -4003,6 +4541,12 @@ impl<'a> Checker<'a> {
                 .records
                 .get(*id as usize)
                 .map(|r| r.name.clone())
+                .unwrap_or_else(|| ty.ad()),
+            Ty::Enum(id) => self
+                .reg
+                .enums
+                .get(*id as usize)
+                .map(|e| e.name.clone())
                 .unwrap_or_else(|| ty.ad()),
             _ => ty.ad(),
         }
@@ -4917,7 +5461,8 @@ impl<'a> Checker<'a> {
                     (l, r, Ty::Metin)
                 } else if (matches!(l.ty, Ty::Liste(_))
                     || matches!(l.ty, Ty::Sozluk(_, _))
-                    || matches!(l.ty, Ty::Kayit(_)))
+                    || matches!(l.ty, Ty::Kayit(_))
+                    || matches!(l.ty, Ty::Enum(_)))
                     && l.ty == r.ty
                     && matches!(op, CmpOp::Eq | CmpOp::Ne)
                 {
@@ -4965,6 +5510,14 @@ impl<'a> Checker<'a> {
                 }
                 cur
             }
+            ExprKind::EnumInit {
+                module,
+                enum_type,
+                variant,
+                args,
+            } => self
+                .check_enum_expr(module.as_ref(), enum_type, variant, args, span)
+                .unwrap_or_else(|| Self::poison(span)),
         }
     }
 
