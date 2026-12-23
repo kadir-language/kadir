@@ -35,11 +35,14 @@ Türkçe konuşur gibi yazılan, arka planda gerçek yerel makine kodu üreten g
 ## Platform Desteği (0.1.0 Hedefi)
 - **Resmî doğrulanan hedef:** Linux x86-64 (gerçek ELF çalıştırılabilir üretimi, çalıştırma ve `KADIR_LEAK_CHECK=1` bellek doğrulaması).
 - **Deneysel / yalnızca nesne dosyası ve şablon üretimi:** Windows (`COFF`), macOS (`Mach-O`), Android (`ARM64` nesne + proje şablonu), iOS (`ARM64` nesne + Xcode şablonu) ve WebAssembly. Bu hedeflerde gerçek uygulama paketleme veya cihaz üstü çalıştırma henüz doğrulanmamıştır.
+- **0.1.0 kapsam dışı:** Paket yayımlama hizmeti, canlı üretim paket deposu/anahtarı, çoklu/özel depo, Git/URL bağımlılıkları, native C/Rust FFI paketleri, dinamik kod yükleme, çalışma zamanı sandbox'ı, aynı paketin farklı ana sürümlerinin yan yana yüklenmesi, Wasm kayıt desteği, canlı Godot editörü doğrulaması, `raylib` sistem bağlantısı ve tam Android APK / iOS IPA paketlemesi.
 
-## Kullanım
+## Kurulum ve Kullanım
 ```bash
-cargo build --workspace
-./target/debug/kadir derle examples/test.ak -o test
+cargo build --workspace --release
+./target/release/kadir --sürüm
+./target/release/kadir yeni konsol merhaba_proje
+./target/release/kadir derle examples/test.ak -o test
 ./test
 ```
 
