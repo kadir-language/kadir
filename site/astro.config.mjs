@@ -14,7 +14,8 @@ export default defineConfig({
       title: 'KADIR',
       logo: {
         src: './src/assets/kadir-logo.svg',
-        alt: 'KADIR Logo',
+        alt: 'KADIR',
+        replacesTitle: true,
       },
       defaultLocale: 'root',
       locales: {
