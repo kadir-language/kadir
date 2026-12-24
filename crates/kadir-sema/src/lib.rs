@@ -665,12 +665,25 @@ struct FuncDefInfo {
     body: Vec<Stmt>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TypeTemplateId {
+    pub module: String,
+    pub decl_id: u32,
+}
+
+const MAX_TYPE_DEPTH: usize = 16;
+
 #[derive(Clone, Default)]
 struct ModuleScope {
+    #[allow(dead_code)]
+    canonical_id: String,
     _display_name: String,
+    next_decl_id: u32,
     local_funcs: HashMap<String, String>,
     local_records: HashMap<String, u32>,
     local_enums: HashMap<String, u32>,
+    local_generic_records: HashMap<String, usize>,
+    local_generic_enums: HashMap<String, usize>,
     exported_funcs: HashMap<String, String>,
     exported_records: HashMap<String, u32>,
     exported_enums: HashMap<String, u32>,
@@ -684,8 +697,35 @@ enum InstState {
 }
 
 #[derive(Clone, Debug)]
-enum GenericFieldTy {
+enum GenericTypeRef {
+    Concrete(Ty),
     Param(usize),
+    List(Box<GenericTypeRef>),
+    Dict(Box<GenericTypeRef>, Box<GenericTypeRef>),
+    Func {
+        params: Vec<GenericTypeRef>,
+        ret: Option<Box<GenericTypeRef>>,
+    },
+    AppliedEnum {
+        tmpl_idx: usize,
+        args: Vec<GenericTypeRef>,
+        span: Span,
+    },
+    AppliedRecord {
+        tmpl_idx: usize,
+        args: Vec<GenericTypeRef>,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct GenericRecordTemplate {
+    tmpl_id: TypeTemplateId,
+    name: String,
+    #[allow(dead_code)]
+    key: String,
+    param_count: usize,
+    fields: Vec<(String, String, GenericTypeRef)>,
 }
 
 #[derive(Clone, Debug)]
@@ -693,11 +733,12 @@ struct GenericVariantTemplate {
     name: String,
     key: String,
     tag: u16,
-    fields: Vec<(String, String, GenericFieldTy)>,
+    fields: Vec<(String, String, GenericTypeRef)>,
 }
 
 #[derive(Clone, Debug)]
 struct GenericEnumTemplate {
+    tmpl_id: TypeTemplateId,
     name: String,
     key: String,
     param_count: usize,
@@ -707,6 +748,10 @@ struct GenericEnumTemplate {
 fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
     vec![
         GenericEnumTemplate {
+            tmpl_id: TypeTemplateId {
+                module: "__builtin__".to_string(),
+                decl_id: 0,
+            },
             name: "Seçenek".to_string(),
             key: morph::ident_key("Seçenek"),
             param_count: 1,
@@ -718,7 +763,7 @@ fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
                     fields: vec![(
                         "değer".to_string(),
                         morph::ident_key("değer"),
-                        GenericFieldTy::Param(0),
+                        GenericTypeRef::Param(0),
                     )],
                 },
                 GenericVariantTemplate {
@@ -730,6 +775,10 @@ fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
             ],
         },
         GenericEnumTemplate {
+            tmpl_id: TypeTemplateId {
+                module: "__builtin__".to_string(),
+                decl_id: 1,
+            },
             name: "Sonuç".to_string(),
             key: morph::ident_key("Sonuç"),
             param_count: 2,
@@ -741,7 +790,7 @@ fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
                     fields: vec![(
                         "değer".to_string(),
                         morph::ident_key("değer"),
-                        GenericFieldTy::Param(0),
+                        GenericTypeRef::Param(0),
                     )],
                 },
                 GenericVariantTemplate {
@@ -751,7 +800,7 @@ fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
                     fields: vec![(
                         "hata".to_string(),
                         morph::ident_key("hata"),
-                        GenericFieldTy::Param(1),
+                        GenericTypeRef::Param(1),
                     )],
                 },
             ],
@@ -766,61 +815,277 @@ struct FuncRegistry {
     funcs: Vec<Option<TFunc>>,
     records: Vec<RecordSchema>,
     enums: Vec<EnumSchema>,
+    generic_records: Vec<GenericRecordTemplate>,
     generic_enums: Vec<GenericEnumTemplate>,
-    mono_enums: HashMap<(u32, Vec<Ty>), u32>,
-    mono_reverse: HashMap<u32, u32>,
+    mono_records: HashMap<(TypeTemplateId, Vec<Ty>), u32>,
+    mono_enums: HashMap<(TypeTemplateId, Vec<Ty>), u32>,
+    mono_reverse: HashMap<u32, TypeTemplateId>,
+    record_depths: HashMap<u32, usize>,
+    enum_depths: HashMap<u32, usize>,
+    active_type_insts: Vec<(TypeTemplateId, Vec<usize>)>,
     mod_scopes: Vec<ModuleScope>,
 }
 
 impl FuncRegistry {
-    fn find_generic_enum(&self, key: &str) -> Option<u32> {
-        self.generic_enums
-            .iter()
-            .position(|g| g.key == key)
-            .map(|i| i as u32)
+    fn ty_depth(&self, ty: &Ty) -> usize {
+        match ty {
+            Ty::Liste(ic) => 1 + self.ty_depth(ic),
+            Ty::Sozluk(k, v) => 1 + self.ty_depth(k).max(self.ty_depth(v)),
+            Ty::Is { params, ret } => {
+                1 + params
+                    .iter()
+                    .map(|p| self.ty_depth(p))
+                    .chain(ret.as_deref().map(|r| self.ty_depth(r)))
+                    .max()
+                    .unwrap_or(0)
+            }
+            Ty::Kayit(rid) => self.record_depths.get(rid).copied().unwrap_or(1),
+            Ty::Enum(eid) => self.enum_depths.get(eid).copied().unwrap_or(1),
+            _ => 1,
+        }
     }
 
-    fn instantiate_generic_enum(&mut self, tmpl_id: u32, args: Vec<Ty>) -> u32 {
-        let key = (tmpl_id, args.clone());
-        if let Some(&eid) = self.mono_enums.get(&key) {
-            return eid;
+    fn find_generic_enum_in(&self, unit_idx: usize, key: &str) -> Option<usize> {
+        if let Some(ms) = self.mod_scopes.get(unit_idx)
+            && let Some(&idx) = ms.local_generic_enums.get(key)
+        {
+            return Some(idx);
         }
-        let tmpl = &self.generic_enums[tmpl_id as usize];
+        // Yerleşik generic enumlar (Seçenek, Sonuç) her modülde görünür
+        self.generic_enums.iter().take(2).position(|g| g.key == key)
+    }
+
+    fn find_generic_record_in(&self, unit_idx: usize, key: &str) -> Option<usize> {
+        self.mod_scopes
+            .get(unit_idx)
+            .and_then(|ms| ms.local_generic_records.get(key).copied())
+    }
+
+    fn eval_generic_type_ref(
+        &mut self,
+        gref: &GenericTypeRef,
+        args: &[Ty],
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<Ty> {
+        match gref {
+            GenericTypeRef::Concrete(t) => Some(t.clone()),
+            GenericTypeRef::Param(idx) => args.get(*idx).cloned(),
+            GenericTypeRef::List(ic) => {
+                let inner = self.eval_generic_type_ref(ic, args, diags)?;
+                Some(Ty::Liste(Box::new(inner)))
+            }
+            GenericTypeRef::Dict(k, v) => {
+                let kt = self.eval_generic_type_ref(k, args, diags)?;
+                let vt = self.eval_generic_type_ref(v, args, diags)?;
+                Some(Ty::Sozluk(Box::new(kt), Box::new(vt)))
+            }
+            GenericTypeRef::Func { params, ret } => {
+                let mut ps = Vec::with_capacity(params.len());
+                for p in params {
+                    ps.push(self.eval_generic_type_ref(p, args, diags)?);
+                }
+                let r = match ret {
+                    Some(rt) => Some(Box::new(self.eval_generic_type_ref(rt, args, diags)?)),
+                    None => None,
+                };
+                Some(Ty::Is { params: ps, ret: r })
+            }
+            GenericTypeRef::AppliedEnum {
+                tmpl_idx,
+                args: sub_args,
+                span,
+            } => {
+                let mut concrete_sub = Vec::with_capacity(sub_args.len());
+                for sa in sub_args {
+                    concrete_sub.push(self.eval_generic_type_ref(sa, args, diags)?);
+                }
+                let eid = self.instantiate_generic_enum(*tmpl_idx, concrete_sub, *span, diags)?;
+                Some(Ty::Enum(eid))
+            }
+            GenericTypeRef::AppliedRecord {
+                tmpl_idx,
+                args: sub_args,
+                span,
+            } => {
+                let mut concrete_sub = Vec::with_capacity(sub_args.len());
+                for sa in sub_args {
+                    concrete_sub.push(self.eval_generic_type_ref(sa, args, diags)?);
+                }
+                let rid = self.instantiate_generic_record(*tmpl_idx, concrete_sub, *span, diags)?;
+                Some(Ty::Kayit(rid))
+            }
+        }
+    }
+
+    fn instantiate_generic_record(
+        &mut self,
+        tmpl_idx: usize,
+        args: Vec<Ty>,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<u32> {
+        let tmpl = self.generic_records[tmpl_idx].clone();
+        let key = (tmpl.tmpl_id.clone(), args.clone());
+        if let Some(&rid) = self.mono_records.get(&key) {
+            return Some(rid);
+        }
+        let arg_depths: Vec<usize> = args.iter().map(|a| self.ty_depth(a)).collect();
+        let max_arg_depth = arg_depths.iter().copied().max().unwrap_or(0);
+        if max_arg_depth >= MAX_TYPE_DEPTH {
+            diags.push(err(
+                "K0348",
+                span,
+                format!(
+                    "`{}` türü için iç içelik derinliği sınırı ({MAX_TYPE_DEPTH}) aşıldı; sonsuz tür büyümesi engellendi.",
+                    tmpl.name
+                ),
+            ));
+            return None;
+        }
+        for (active_id, prev_depths) in &self.active_type_insts {
+            if *active_id == tmpl.tmpl_id
+                && arg_depths
+                    .iter()
+                    .zip(prev_depths.iter())
+                    .any(|(d, pd)| d > pd)
+            {
+                diags.push(err(
+                    "K0355",
+                    span,
+                    format!(
+                        "`{}` türü kendi içinde sürekli büyüyen tür argümanı ile özyinelemeli tanımlanamaz.",
+                        tmpl.name
+                    ),
+                ));
+                return None;
+            }
+        }
+
         let args_str: Vec<String> = args.iter().map(|t| t.ad()).collect();
         let concrete_name = format!("{}[{}]", tmpl.name, args_str.join(", "));
-        let variants = tmpl
-            .variants
-            .iter()
-            .map(|v| EnumVariantSchema {
-                tag: v.tag,
-                name: v.name.clone(),
-                key: v.key.clone(),
-                fields: v
-                    .fields
+        let rid = self.records.len() as u32;
+        self.records.push(RecordSchema {
+            id: rid,
+            name: concrete_name.clone(),
+            key: morph::ident_key(&concrete_name),
+            fields: Vec::new(),
+        });
+        self.mono_records.insert(key, rid);
+        self.record_depths.insert(rid, 1 + max_arg_depth);
+        self.active_type_insts
+            .push((tmpl.tmpl_id.clone(), arg_depths));
+
+        let mut resolved_fields = Vec::with_capacity(tmpl.fields.len());
+        let mut ok = true;
+        for (fname, fkey, gref) in &tmpl.fields {
+            let Some(ty) = self.eval_generic_type_ref(gref, &args, diags) else {
+                ok = false;
+                break;
+            };
+            resolved_fields.push(RecordFieldSchema {
+                name: fname.clone(),
+                key: fkey.clone(),
+                ty,
+            });
+        }
+        self.active_type_insts.pop();
+        if !ok {
+            return None;
+        }
+        self.records[rid as usize].fields = resolved_fields;
+        Some(rid)
+    }
+
+    fn instantiate_generic_enum(
+        &mut self,
+        tmpl_idx: usize,
+        args: Vec<Ty>,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<u32> {
+        let tmpl = self.generic_enums[tmpl_idx].clone();
+        let key = (tmpl.tmpl_id.clone(), args.clone());
+        if let Some(&eid) = self.mono_enums.get(&key) {
+            return Some(eid);
+        }
+        let arg_depths: Vec<usize> = args.iter().map(|a| self.ty_depth(a)).collect();
+        let max_arg_depth = arg_depths.iter().copied().max().unwrap_or(0);
+        if max_arg_depth >= MAX_TYPE_DEPTH {
+            diags.push(err(
+                "K0348",
+                span,
+                format!(
+                    "`{}` durumu için iç içelik derinliği sınırı ({MAX_TYPE_DEPTH}) aşıldı; sonsuz tür büyümesi engellendi.",
+                    tmpl.name
+                ),
+            ));
+            return None;
+        }
+        for (active_id, prev_depths) in &self.active_type_insts {
+            if *active_id == tmpl.tmpl_id
+                && arg_depths
                     .iter()
-                    .map(|(fname, fkey, fty)| {
-                        let resolved_ty = match fty {
-                            GenericFieldTy::Param(idx) => args[*idx].clone(),
-                        };
-                        RecordFieldSchema {
-                            name: fname.clone(),
-                            key: fkey.clone(),
-                            ty: resolved_ty,
-                        }
-                    })
-                    .collect(),
-            })
-            .collect();
+                    .zip(prev_depths.iter())
+                    .any(|(d, pd)| d > pd)
+            {
+                diags.push(err(
+                    "K0355",
+                    span,
+                    format!(
+                        "`{}` durumu kendi içinde sürekli büyüyen tür argümanı ile özyinelemeli tanımlanamaz.",
+                        tmpl.name
+                    ),
+                ));
+                return None;
+            }
+        }
+
+        let args_str: Vec<String> = args.iter().map(|t| t.ad()).collect();
+        let concrete_name = format!("{}[{}]", tmpl.name, args_str.join(", "));
         let eid = self.enums.len() as u32;
         self.enums.push(EnumSchema {
             id: eid,
             name: concrete_name.clone(),
             key: morph::ident_key(&concrete_name),
-            variants,
+            variants: Vec::new(),
         });
         self.mono_enums.insert(key, eid);
-        self.mono_reverse.insert(eid, tmpl_id);
-        eid
+        self.mono_reverse.insert(eid, tmpl.tmpl_id.clone());
+        self.enum_depths.insert(eid, 1 + max_arg_depth);
+        self.active_type_insts
+            .push((tmpl.tmpl_id.clone(), arg_depths));
+
+        let mut resolved_variants = Vec::with_capacity(tmpl.variants.len());
+        let mut ok = true;
+        for v in &tmpl.variants {
+            let mut vfields = Vec::with_capacity(v.fields.len());
+            for (fname, fkey, gref) in &v.fields {
+                let Some(ty) = self.eval_generic_type_ref(gref, &args, diags) else {
+                    ok = false;
+                    break;
+                };
+                vfields.push(RecordFieldSchema {
+                    name: fname.clone(),
+                    key: fkey.clone(),
+                    ty,
+                });
+            }
+            if !ok {
+                break;
+            }
+            resolved_variants.push(EnumVariantSchema {
+                tag: v.tag,
+                name: v.name.clone(),
+                key: v.key.clone(),
+                fields: vfields,
+            });
+        }
+        self.active_type_insts.pop();
+        if !ok {
+            return None;
+        }
+        self.enums[eid as usize].variants = resolved_variants;
+        Some(eid)
     }
 }
 
@@ -849,9 +1114,14 @@ pub fn check_with_module_graph(
         funcs: Vec::new(),
         records: Vec::new(),
         enums: Vec::new(),
+        generic_records: Vec::new(),
         generic_enums: builtin_generic_enums(),
+        mono_records: HashMap::new(),
         mono_enums: HashMap::new(),
         mono_reverse: HashMap::new(),
+        record_depths: HashMap::new(),
+        enum_depths: HashMap::new(),
+        active_type_insts: Vec::new(),
         mod_scopes: Vec::with_capacity(modules.len() + 1),
     };
     let mut diags = Vec::new();
@@ -871,26 +1141,49 @@ pub fn check_with_module_graph(
         global_id: u32,
         unit_idx: usize,
     }
+    struct RawGenericRecDef {
+        name: Ident,
+        type_params: Vec<Ident>,
+        fields: Vec<RecordFieldDef>,
+        tmpl_idx: usize,
+        unit_idx: usize,
+    }
     struct RawEnumDef {
         name: Ident,
         variants: Vec<kadir_syntax::ast::EnumVariantDef>,
         global_id: u32,
         unit_idx: usize,
     }
+    struct RawGenericEnumDef {
+        name: Ident,
+        type_params: Vec<Ident>,
+        variants: Vec<kadir_syntax::ast::EnumVariantDef>,
+        tmpl_idx: usize,
+        unit_idx: usize,
+    }
     let mut all_top_stmts: Vec<Vec<Stmt>> = vec![Vec::new(); total_units];
     let mut raw_records: Vec<RawRecDef> = Vec::new();
+    let mut raw_generic_records: Vec<RawGenericRecDef> = Vec::new();
     let mut raw_enums: Vec<RawEnumDef> = Vec::new();
+    let mut raw_generic_enums: Vec<RawGenericEnumDef> = Vec::new();
 
     for unit_idx in 0..total_units {
-        let (unit_prog, display_name) = if unit_idx < modules.len() {
+        let (unit_prog, display_name, canonical_id) = if unit_idx < modules.len() {
+            let cid = if !modules[unit_idx].unit_id.is_empty() {
+                modules[unit_idx].unit_id.clone()
+            } else {
+                format!("mod:{}", modules[unit_idx].alias_key)
+            };
             (
                 &modules[unit_idx].program,
                 modules[unit_idx].display_name.clone(),
+                cid,
             )
         } else {
-            (program, "<ana>".to_string())
+            (program, "<ana>".to_string(), "__main__".to_string())
         };
         let mut ms = ModuleScope {
+            canonical_id: canonical_id.clone(),
             _display_name: display_name,
             ..Default::default()
         };
@@ -949,16 +1242,22 @@ pub fn check_with_module_graph(
                         );
                     }
                 }
-                StmtKind::RecordDef { name, fields } => {
+                StmtKind::RecordDef {
+                    name,
+                    type_params,
+                    fields,
+                } => {
                     if ms.local_records.contains_key(&name.key)
                         || ms.local_enums.contains_key(&name.key)
+                        || ms.local_generic_records.contains_key(&name.key)
+                        || ms.local_generic_enums.contains_key(&name.key)
                     {
                         diags.push(err(
                             "K0350",
                             name.span,
                             format!("`{}` adında bir tür zaten tanımlanmış.", name.text),
                         ));
-                    } else {
+                    } else if type_params.is_empty() {
                         let global_id = reg.records.len() as u32;
                         ms.local_records.insert(name.key.clone(), global_id);
                         reg.records.push(RecordSchema {
@@ -973,11 +1272,39 @@ pub fn check_with_module_graph(
                             global_id,
                             unit_idx,
                         });
+                    } else {
+                        let decl_id = ms.next_decl_id;
+                        ms.next_decl_id += 1;
+                        let tmpl_idx = reg.generic_records.len();
+                        ms.local_generic_records.insert(name.key.clone(), tmpl_idx);
+                        reg.generic_records.push(GenericRecordTemplate {
+                            tmpl_id: TypeTemplateId {
+                                module: canonical_id.clone(),
+                                decl_id,
+                            },
+                            name: name.text.clone(),
+                            key: name.key.clone(),
+                            param_count: type_params.len(),
+                            fields: Vec::new(),
+                        });
+                        raw_generic_records.push(RawGenericRecDef {
+                            name: name.clone(),
+                            type_params: type_params.clone(),
+                            fields: fields.clone(),
+                            tmpl_idx,
+                            unit_idx,
+                        });
                     }
                 }
-                StmtKind::EnumDef { name, variants } => {
+                StmtKind::EnumDef {
+                    name,
+                    type_params,
+                    variants,
+                } => {
                     if ms.local_records.contains_key(&name.key)
                         || ms.local_enums.contains_key(&name.key)
+                        || ms.local_generic_records.contains_key(&name.key)
+                        || ms.local_generic_enums.contains_key(&name.key)
                     {
                         diags.push(err(
                             "K0350",
@@ -987,7 +1314,7 @@ pub fn check_with_module_graph(
                                 name.text
                             ),
                         ));
-                    } else {
+                    } else if type_params.is_empty() {
                         let global_id = reg.enums.len() as u32;
                         ms.local_enums.insert(name.key.clone(), global_id);
                         reg.enums.push(EnumSchema {
@@ -1000,6 +1327,28 @@ pub fn check_with_module_graph(
                             name: name.clone(),
                             variants: variants.clone(),
                             global_id,
+                            unit_idx,
+                        });
+                    } else {
+                        let decl_id = ms.next_decl_id;
+                        ms.next_decl_id += 1;
+                        let tmpl_idx = reg.generic_enums.len();
+                        ms.local_generic_enums.insert(name.key.clone(), tmpl_idx);
+                        reg.generic_enums.push(GenericEnumTemplate {
+                            tmpl_id: TypeTemplateId {
+                                module: canonical_id.clone(),
+                                decl_id,
+                            },
+                            name: name.text.clone(),
+                            key: name.key.clone(),
+                            param_count: type_params.len(),
+                            variants: Vec::new(),
+                        });
+                        raw_generic_enums.push(RawGenericEnumDef {
+                            name: name.clone(),
+                            type_params: type_params.clone(),
+                            variants: variants.clone(),
+                            tmpl_idx,
                             unit_idx,
                         });
                     }
@@ -1046,6 +1395,103 @@ pub fn check_with_module_graph(
             }
         }
         reg.mod_scopes.push(ms);
+    }
+
+    // Genel (parametrik) kayıt şablonlarının alan türlerini çözümle
+    for rgr in &raw_generic_records {
+        let param_map: HashMap<String, usize> = rgr
+            .type_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.key.clone(), i))
+            .collect();
+        let mut seen_fields: HashMap<String, Span> = HashMap::new();
+        let mut resolved_fields = Vec::with_capacity(rgr.fields.len());
+        for f in &rgr.fields {
+            if seen_fields.contains_key(&f.name.key) {
+                diags.push(err(
+                    "K0351",
+                    f.name.span,
+                    format!(
+                        "`{}` türünde `{}` alanı birden fazla kez tanımlanmış.",
+                        rgr.name.text, f.name.text
+                    ),
+                ));
+                continue;
+            }
+            seen_fields.insert(f.name.key.clone(), f.name.span);
+            if let Some(gref) = resolve_generic_type_expr(
+                &f.ty,
+                rgr.unit_idx,
+                &param_map,
+                &mut reg,
+                f.span,
+                &mut diags,
+            ) {
+                resolved_fields.push((f.name.text.clone(), f.name.key.clone(), gref));
+            }
+        }
+        reg.generic_records[rgr.tmpl_idx].fields = resolved_fields;
+    }
+
+    // Genel (parametrik) enum şablonlarının varyant ve alan türlerini çözümle
+    for rge in &raw_generic_enums {
+        let param_map: HashMap<String, usize> = rge
+            .type_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.key.clone(), i))
+            .collect();
+        let mut seen_vars: HashMap<String, Span> = HashMap::new();
+        let mut resolved_variants = Vec::with_capacity(rge.variants.len());
+        for v in &rge.variants {
+            if seen_vars.contains_key(&v.name.key) {
+                diags.push(err(
+                    "K0371",
+                    v.name.span,
+                    format!(
+                        "`{}` durumunda `{}` seçeneği birden fazla kez tanımlanmış.",
+                        rge.name.text, v.name.text
+                    ),
+                ));
+                continue;
+            }
+            seen_vars.insert(v.name.key.clone(), v.name.span);
+            let mut seen_fields: HashMap<String, Span> = HashMap::new();
+            let mut resolved_fields = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                if seen_fields.contains_key(&f.name.key) {
+                    diags.push(err(
+                        "K0351",
+                        f.name.span,
+                        format!(
+                            "`{}::{}` durumunda `{}` alanı birden fazla kez tanımlanmış.",
+                            rge.name.text, v.name.text, f.name.text
+                        ),
+                    ));
+                    continue;
+                }
+                seen_fields.insert(f.name.key.clone(), f.name.span);
+                if let Some(gref) = resolve_generic_type_expr(
+                    &f.ty,
+                    rge.unit_idx,
+                    &param_map,
+                    &mut reg,
+                    f.span,
+                    &mut diags,
+                ) {
+                    resolved_fields.push((f.name.text.clone(), f.name.key.clone(), gref));
+                }
+            }
+            let tag = resolved_variants.len() as u16;
+            resolved_variants.push(GenericVariantTemplate {
+                name: v.name.text.clone(),
+                key: v.name.key.clone(),
+                tag,
+                fields: resolved_fields,
+            });
+        }
+        reg.generic_enums[rge.tmpl_idx].variants = resolved_variants;
     }
 
     // Alan türlerini çözümle ve yinelenen alan adlarını denetle
@@ -1279,6 +1725,259 @@ fn resolve_record_ref(
     }
 }
 
+fn resolve_generic_type_expr(
+    te: &TypeExpr,
+    unit_idx: usize,
+    param_map: &HashMap<String, usize>,
+    reg: &mut FuncRegistry,
+    span: Span,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<GenericTypeRef> {
+    match te {
+        TypeExpr::Tam => Some(GenericTypeRef::Concrete(Ty::Tam)),
+        TypeExpr::Ondalik => Some(GenericTypeRef::Concrete(Ty::Ondalik)),
+        TypeExpr::Metin => Some(GenericTypeRef::Concrete(Ty::Metin)),
+        TypeExpr::Mantik => Some(GenericTypeRef::Concrete(Ty::Mantik)),
+        TypeExpr::Liste(ic) => Some(GenericTypeRef::List(Box::new(resolve_generic_type_expr(
+            ic, unit_idx, param_map, reg, span, diags,
+        )?))),
+        TypeExpr::Sozluk(k, v) => Some(GenericTypeRef::Dict(
+            Box::new(resolve_generic_type_expr(
+                k, unit_idx, param_map, reg, span, diags,
+            )?),
+            Box::new(resolve_generic_type_expr(
+                v, unit_idx, param_map, reg, span, diags,
+            )?),
+        )),
+        TypeExpr::Func { params, ret } => {
+            let mut ps = Vec::with_capacity(params.len());
+            for p in params {
+                ps.push(resolve_generic_type_expr(
+                    p, unit_idx, param_map, reg, span, diags,
+                )?);
+            }
+            let r = match ret {
+                Some(rt) => Some(Box::new(resolve_generic_type_expr(
+                    rt, unit_idx, param_map, reg, span, diags,
+                )?)),
+                None => None,
+            };
+            Some(GenericTypeRef::Func { params: ps, ret: r })
+        }
+        TypeExpr::Kayit { module, name } => {
+            if module.is_none()
+                && let Some(&pidx) = param_map.get(&name.key)
+            {
+                return Some(GenericTypeRef::Param(pidx));
+            }
+            if module.is_none() {
+                if let Some(tmpl_idx) = reg.find_generic_enum_in(unit_idx, &name.key) {
+                    let expected_n = reg.generic_enums[tmpl_idx].param_count;
+                    let tname = reg.generic_enums[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` genel bir türdür; {expected_n} tür argümanı belirtmelisin."
+                        ),
+                    ));
+                    return None;
+                }
+                if let Some(tmpl_idx) = reg.find_generic_record_in(unit_idx, &name.key) {
+                    let expected_n = reg.generic_records[tmpl_idx].param_count;
+                    let tname = reg.generic_records[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` genel bir türdür; {expected_n} tür argümanı belirtmelisin."
+                        ),
+                    ));
+                    return None;
+                }
+            }
+            let ty = resolve_type_expr(te, unit_idx, reg, span, diags);
+            if ty == Ty::Hata {
+                None
+            } else {
+                Some(GenericTypeRef::Concrete(ty))
+            }
+        }
+        TypeExpr::Applied { module, name, args } => {
+            if module.is_some() {
+                diags.push(err(
+                    "K0388",
+                    name.span,
+                    "Genel türler 12F-A aşamasında kütüphane ön eki olmadan kullanılır.",
+                ));
+                return None;
+            }
+            if name.key == "liste" {
+                if args.len() != 1 {
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        "`Liste` türü 1 tür parametresi bekliyor.",
+                    ));
+                    return None;
+                }
+                let inner =
+                    resolve_generic_type_expr(&args[0], unit_idx, param_map, reg, span, diags)?;
+                return Some(GenericTypeRef::List(Box::new(inner)));
+            }
+            if name.key == "sözlük" || name.key == "sozluk" {
+                if args.len() != 2 {
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        "`Sözlük` türü 2 tür parametresi bekliyor.",
+                    ));
+                    return None;
+                }
+                let k = resolve_generic_type_expr(&args[0], unit_idx, param_map, reg, span, diags)?;
+                let v = resolve_generic_type_expr(&args[1], unit_idx, param_map, reg, span, diags)?;
+                return Some(GenericTypeRef::Dict(Box::new(k), Box::new(v)));
+            }
+            if let Some(tmpl_idx) = reg.find_generic_enum_in(unit_idx, &name.key) {
+                let expected_n = reg.generic_enums[tmpl_idx].param_count;
+                if args.len() != expected_n {
+                    let tname = reg.generic_enums[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                            args.len()
+                        ),
+                    ));
+                    return None;
+                }
+                let mut g_args = Vec::with_capacity(args.len());
+                for a in args {
+                    g_args.push(resolve_generic_type_expr(
+                        a, unit_idx, param_map, reg, span, diags,
+                    )?);
+                }
+                return Some(GenericTypeRef::AppliedEnum {
+                    tmpl_idx,
+                    args: g_args,
+                    span: name.span,
+                });
+            }
+            if let Some(tmpl_idx) = reg.find_generic_record_in(unit_idx, &name.key) {
+                let expected_n = reg.generic_records[tmpl_idx].param_count;
+                if args.len() != expected_n {
+                    let tname = reg.generic_records[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                            args.len()
+                        ),
+                    ));
+                    return None;
+                }
+                let mut g_args = Vec::with_capacity(args.len());
+                for a in args {
+                    g_args.push(resolve_generic_type_expr(
+                        a, unit_idx, param_map, reg, span, diags,
+                    )?);
+                }
+                return Some(GenericTypeRef::AppliedRecord {
+                    tmpl_idx,
+                    args: g_args,
+                    span: name.span,
+                });
+            }
+            diags.push(err(
+                "K0372",
+                name.span,
+                format!("`{}` adında genel bir tür yok.", name.text),
+            ));
+            None
+        }
+    }
+}
+
+fn unify_generic_type(
+    gref: &GenericTypeRef,
+    actual: &Ty,
+    reg: &FuncRegistry,
+    inferred: &mut [Option<Ty>],
+) -> bool {
+    match gref {
+        GenericTypeRef::Concrete(expected) => expected == actual,
+        GenericTypeRef::Param(idx) => match &inferred[*idx] {
+            None => {
+                inferred[*idx] = Some(actual.clone());
+                true
+            }
+            Some(prev) => prev == actual,
+        },
+        GenericTypeRef::List(ic) => match actual {
+            Ty::Liste(aic) => unify_generic_type(ic, aic, reg, inferred),
+            _ => false,
+        },
+        GenericTypeRef::Dict(k, v) => match actual {
+            Ty::Sozluk(ak, av) => {
+                unify_generic_type(k, ak, reg, inferred) && unify_generic_type(v, av, reg, inferred)
+            }
+            _ => false,
+        },
+        GenericTypeRef::Func { params, ret } => match actual {
+            Ty::Is {
+                params: ap,
+                ret: ar,
+            } if params.len() == ap.len() => {
+                for (gp, a) in params.iter().zip(ap.iter()) {
+                    if !unify_generic_type(gp, a, reg, inferred) {
+                        return false;
+                    }
+                }
+                match (ret, ar) {
+                    (Some(gr), Some(a)) => unify_generic_type(gr, a, reg, inferred),
+                    (None, None) => true,
+                    _ => false,
+                }
+            }
+            _ => false,
+        },
+        GenericTypeRef::AppliedEnum { tmpl_idx, args, .. } => {
+            if let Ty::Enum(eid) = actual {
+                let target_id = &reg.generic_enums[*tmpl_idx].tmpl_id;
+                if let Some(((_, concrete_args), _)) = reg
+                    .mono_enums
+                    .iter()
+                    .find(|((tid, _), id)| **id == *eid && tid == target_id)
+                {
+                    return args
+                        .iter()
+                        .zip(concrete_args.iter())
+                        .all(|(ga, ca)| unify_generic_type(ga, ca, reg, inferred));
+                }
+            }
+            false
+        }
+        GenericTypeRef::AppliedRecord { tmpl_idx, args, .. } => {
+            if let Ty::Kayit(rid) = actual {
+                let target_id = &reg.generic_records[*tmpl_idx].tmpl_id;
+                if let Some(((_, concrete_args), _)) = reg
+                    .mono_records
+                    .iter()
+                    .find(|((tid, _), id)| **id == *rid && tid == target_id)
+                {
+                    return args
+                        .iter()
+                        .zip(concrete_args.iter())
+                        .all(|(ga, ca)| unify_generic_type(ga, ca, reg, inferred));
+                }
+            }
+            false
+        }
+    }
+}
+
 fn resolve_type_expr(
     te: &TypeExpr,
     unit_idx: usize,
@@ -1323,41 +2022,109 @@ fn resolve_type_expr(
                 diags.push(err(
                     "K0388",
                     name.span,
-                    "Yerleşik genel türler (`Seçenek`, `Sonuç`) kütüphane ön eki olmadan kullanılır.",
+                    "Genel türler 12F-A aşamasında kütüphane ön eki olmadan kullanılır.",
                 ));
                 return Ty::Hata;
             }
-            let Some(tmpl_id) = reg.find_generic_enum(&name.key) else {
-                diags.push(err(
-                    "K0372",
-                    name.span,
-                    format!("`{}` adında genel bir durum türü yok.", name.text),
-                ));
-                return Ty::Hata;
-            };
-            let expected_n = reg.generic_enums[tmpl_id as usize].param_count;
-            if args.len() != expected_n {
-                let tname = reg.generic_enums[tmpl_id as usize].name.clone();
-                diags.push(err(
-                    "K0388",
-                    name.span,
-                    format!(
-                        "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
-                        args.len()
-                    ),
-                ));
-                return Ty::Hata;
-            }
-            let mut resolved_args = Vec::with_capacity(args.len());
-            for a in args {
-                let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
-                if t == Ty::Hata {
+            if name.key == "liste" {
+                if args.len() != 1 {
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        "`Liste` türü 1 tür parametresi bekliyor.",
+                    ));
                     return Ty::Hata;
                 }
-                resolved_args.push(t);
+                let inner = resolve_type_expr(&args[0], unit_idx, reg, _span, diags);
+                return if inner == Ty::Hata {
+                    Ty::Hata
+                } else {
+                    Ty::Liste(Box::new(inner))
+                };
             }
-            let eid = reg.instantiate_generic_enum(tmpl_id, resolved_args);
-            Ty::Enum(eid)
+            if name.key == "sözlük" || name.key == "sozluk" {
+                if args.len() != 2 {
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        "`Sözlük` türü 2 tür parametresi bekliyor.",
+                    ));
+                    return Ty::Hata;
+                }
+                let k = resolve_type_expr(&args[0], unit_idx, reg, _span, diags);
+                let v = resolve_type_expr(&args[1], unit_idx, reg, _span, diags);
+                return if k == Ty::Hata || v == Ty::Hata {
+                    Ty::Hata
+                } else {
+                    Ty::Sozluk(Box::new(k), Box::new(v))
+                };
+            }
+            if let Some(tmpl_idx) = reg.find_generic_enum_in(unit_idx, &name.key) {
+                let expected_n = reg.generic_enums[tmpl_idx].param_count;
+                if args.len() != expected_n {
+                    let tname = reg.generic_enums[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                            args.len()
+                        ),
+                    ));
+                    return Ty::Hata;
+                }
+                let mut resolved_args = Vec::with_capacity(args.len());
+                for a in args {
+                    let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
+                    if t == Ty::Hata {
+                        return Ty::Hata;
+                    }
+                    resolved_args.push(t);
+                }
+                return match reg.instantiate_generic_enum(tmpl_idx, resolved_args, name.span, diags)
+                {
+                    Some(eid) => Ty::Enum(eid),
+                    None => Ty::Hata,
+                };
+            }
+            if let Some(tmpl_idx) = reg.find_generic_record_in(unit_idx, &name.key) {
+                let expected_n = reg.generic_records[tmpl_idx].param_count;
+                if args.len() != expected_n {
+                    let tname = reg.generic_records[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                            args.len()
+                        ),
+                    ));
+                    return Ty::Hata;
+                }
+                let mut resolved_args = Vec::with_capacity(args.len());
+                for a in args {
+                    let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
+                    if t == Ty::Hata {
+                        return Ty::Hata;
+                    }
+                    resolved_args.push(t);
+                }
+                return match reg.instantiate_generic_record(
+                    tmpl_idx,
+                    resolved_args,
+                    name.span,
+                    diags,
+                ) {
+                    Some(rid) => Ty::Kayit(rid),
+                    None => Ty::Hata,
+                };
+            }
+            diags.push(err(
+                "K0372",
+                name.span,
+                format!("`{}` adında genel bir tür yok.", name.text),
+            ));
+            Ty::Hata
         }
         TypeExpr::Kayit { module, name } => {
             if let Some(m_id) = module {
@@ -1372,14 +2139,26 @@ fn resolve_type_expr(
                     }
                 }
             } else {
-                if let Some(tmpl_id) = reg.find_generic_enum(&name.key) {
-                    let expected_n = reg.generic_enums[tmpl_id as usize].param_count;
-                    let tname = reg.generic_enums[tmpl_id as usize].name.clone();
+                if let Some(tmpl_idx) = reg.find_generic_enum_in(unit_idx, &name.key) {
+                    let expected_n = reg.generic_enums[tmpl_idx].param_count;
+                    let tname = reg.generic_enums[tmpl_idx].name.clone();
                     diags.push(err(
                         "K0388",
                         name.span,
                         format!(
                             "`{tname}` genel bir türdür; {expected_n} tür argümanı belirtmelisin (ör. `Seçenek[tam sayı]`)."
+                        ),
+                    ));
+                    return Ty::Hata;
+                }
+                if let Some(tmpl_idx) = reg.find_generic_record_in(unit_idx, &name.key) {
+                    let expected_n = reg.generic_records[tmpl_idx].param_count;
+                    let tname = reg.generic_records[tmpl_idx].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` genel bir türdür; {expected_n} tür argümanı belirtmelisin."
                         ),
                     ));
                     return Ty::Hata;
@@ -5177,6 +5956,7 @@ impl<'a> Checker<'a> {
                 var,
                 module,
                 record_type,
+                type_args,
                 fields,
             } => {
                 if let Some(b) = self.lookup(&var.key) {
@@ -5192,7 +5972,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let rec_expr =
-                    self.build_record_new(module.as_ref(), record_type, fields, s.span)?;
+                    self.build_record_new(module.as_ref(), record_type, type_args, fields, s.span)?;
                 let vid = VarId(self.vars.len() as u32);
                 self.vars.push(VarInfo {
                     name: var.text.clone(),
@@ -5523,14 +6303,16 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 let resolved_eid = if module.is_none()
-                    && let Some(tmpl_id) = self.reg.find_generic_enum(&enum_type.key)
+                    && let Some(tmpl_idx) =
+                        self.reg.find_generic_enum_in(self.cur_mod, &enum_type.key)
                 {
                     if type_args.is_empty() {
-                        if self.reg.mono_reverse.get(&expected_eid) == Some(&tmpl_id) {
+                        let tmpl_id = &self.reg.generic_enums[tmpl_idx].tmpl_id;
+                        if self.reg.mono_reverse.get(&expected_eid) == Some(tmpl_id) {
                             expected_eid
                         } else {
                             let expected_name = self.reg.enums[expected_eid as usize].name.clone();
-                            let got_name = self.reg.generic_enums[tmpl_id as usize].name.clone();
+                            let got_name = self.reg.generic_enums[tmpl_idx].name.clone();
                             self.diags.push(terr(
                                 "K0382",
                                 pat.span,
@@ -5541,7 +6323,7 @@ impl<'a> Checker<'a> {
                             return None;
                         }
                     } else {
-                        self.resolve_generic_enum_with_args(tmpl_id, type_args, enum_type.span)?
+                        self.resolve_generic_enum_with_args(tmpl_idx, type_args, enum_type.span)?
                     }
                 } else {
                     if !type_args.is_empty() {
@@ -5770,7 +6552,8 @@ impl<'a> Checker<'a> {
                     module,
                     record_type,
                     fields,
-                } => match self.build_record_new(module.as_ref(), record_type, fields, f.span) {
+                } => match self.build_record_new(module.as_ref(), record_type, &[], fields, f.span)
+                {
                     Some(ne) => ne,
                     None => {
                         ok = false;
@@ -5836,13 +6619,13 @@ impl<'a> Checker<'a> {
 
     fn resolve_generic_enum_with_args(
         &mut self,
-        tmpl_id: u32,
+        tmpl_idx: usize,
         type_args: &[TypeExpr],
         span: Span,
     ) -> Option<u32> {
-        let expected_n = self.reg.generic_enums[tmpl_id as usize].param_count;
+        let expected_n = self.reg.generic_enums[tmpl_idx].param_count;
         if type_args.len() != expected_n {
-            let tname = self.reg.generic_enums[tmpl_id as usize].name.clone();
+            let tname = self.reg.generic_enums[tmpl_idx].name.clone();
             self.diags.push(err(
                 "K0388",
                 span,
@@ -5861,7 +6644,8 @@ impl<'a> Checker<'a> {
             }
             resolved.push(t);
         }
-        Some(self.reg.instantiate_generic_enum(tmpl_id, resolved))
+        self.reg
+            .instantiate_generic_enum(tmpl_idx, resolved, span, &mut self.diags)
     }
 
     fn check_enum_expr(
@@ -5874,13 +6658,13 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Option<TExpr> {
         let eid = if module.is_none()
-            && let Some(tmpl_id) = self.reg.find_generic_enum(&enum_type.key)
+            && let Some(tmpl_idx) = self.reg.find_generic_enum_in(self.cur_mod, &enum_type.key)
         {
             if !type_args.is_empty() {
-                self.resolve_generic_enum_with_args(tmpl_id, type_args, enum_type.span)?
+                self.resolve_generic_enum_with_args(tmpl_idx, type_args, enum_type.span)?
             } else {
-                // Argümanlardan tür parametresi çıkarımı (örn. Seçenek::Var(42))
-                let tmpl = self.reg.generic_enums[tmpl_id as usize].clone();
+                // Argümanlardan tür parametresi çıkarımı (örn. Seçenek::Var(42) veya Düğüm(10, ...))
+                let tmpl = self.reg.generic_enums[tmpl_idx].clone();
                 let Some(v_tmpl) = tmpl.variants.iter().find(|v| v.key == variant.key) else {
                     self.diags.push(err(
                         "K0373",
@@ -5892,37 +6676,73 @@ impl<'a> Checker<'a> {
                     ));
                     return None;
                 };
-                if tmpl.param_count == 1
-                    && v_tmpl.fields.len() == 1
-                    && args.len() == 1
-                    && args[0]
-                        .name
-                        .as_ref()
-                        .is_none_or(|n| n.key == v_tmpl.fields[0].1)
-                {
-                    let val_te = self.expr(&args[0].value);
-                    if val_te.ty == Ty::Hata {
-                        return None;
+                if v_tmpl.fields.len() == args.len() && !args.is_empty() {
+                    let mut inferred: Vec<Option<Ty>> = vec![None; tmpl.param_count];
+                    let mut eval_vals = Vec::with_capacity(args.len());
+                    let mut matched = true;
+                    for (idx, a) in args.iter().enumerate() {
+                        let f_idx = if let Some(fn_id) = &a.name {
+                            match v_tmpl.fields.iter().position(|f| f.1 == fn_id.key) {
+                                Some(p) => p,
+                                None => {
+                                    matched = false;
+                                    break;
+                                }
+                            }
+                        } else {
+                            idx
+                        };
+                        let val_te = self.expr(&a.value);
+                        if val_te.ty == Ty::Hata {
+                            return None;
+                        }
+                        if !unify_generic_type(
+                            &v_tmpl.fields[f_idx].2,
+                            &val_te.ty,
+                            self.reg,
+                            &mut inferred,
+                        ) {
+                            matched = false;
+                            break;
+                        }
+                        eval_vals.push((f_idx, val_te));
                     }
-                    let eid = self
-                        .reg
-                        .instantiate_generic_enum(tmpl_id, vec![val_te.ty.clone()]);
-                    let elem_kinds = vec![val_te.ty.clone()];
-                    return Some(TExpr {
-                        kind: TExprKind::EnumNew {
-                            enum_id: eid,
-                            tag: v_tmpl.tag,
-                            field_types: elem_kinds,
-                            values: vec![val_te],
-                        },
-                        ty: Ty::Enum(eid),
-                        span,
-                    });
+                    if matched && inferred.iter().all(Option::is_some) {
+                        let resolved_args: Vec<Ty> =
+                            inferred.into_iter().map(|o| o.unwrap()).collect();
+                        let eid = self.reg.instantiate_generic_enum(
+                            tmpl_idx,
+                            resolved_args,
+                            enum_type.span,
+                            &mut self.diags,
+                        )?;
+                        let schema = self.reg.enums[eid as usize].clone();
+                        let var_schema = &schema.variants[v_tmpl.tag as usize];
+                        let mut ordered: Vec<Option<TExpr>> = vec![None; var_schema.fields.len()];
+                        for (f_idx, te) in eval_vals {
+                            ordered[f_idx] = Some(te);
+                        }
+                        let values: Vec<TExpr> = ordered.into_iter().flatten().collect();
+                        let field_types: Vec<Ty> =
+                            var_schema.fields.iter().map(|f| f.ty.clone()).collect();
+                        return Some(TExpr {
+                            kind: TExprKind::EnumNew {
+                                enum_id: eid,
+                                tag: v_tmpl.tag,
+                                field_types,
+                                values,
+                            },
+                            ty: Ty::Enum(eid),
+                            span,
+                        });
+                    }
                 }
                 let ex = if tmpl.name == "Seçenek" {
                     "Seçenek[tam sayı]::Yok"
-                } else {
+                } else if tmpl.name == "Sonuç" {
                     "Sonuç[tam sayı, metin]::Başarılı(42)"
+                } else {
+                    "Tür[tam sayı]::Seçenek"
                 };
                 self.diags.push(err(
                     "K0389",
@@ -6199,16 +7019,122 @@ impl<'a> Checker<'a> {
         &mut self,
         module: Option<&Ident>,
         record_type: &Ident,
+        type_args: &[TypeExpr],
         fields: &[RecordFieldInit],
         span: Span,
     ) -> Option<TExpr> {
-        let rec_id = resolve_record_ref(
-            module,
-            record_type,
-            self.cur_mod,
-            &self.reg.mod_scopes,
-            &mut self.diags,
-        )?;
+        let mut pre_evaluated: HashMap<usize, TExpr> = HashMap::new();
+        let rec_id = if module.is_none()
+            && let Some(tmpl_idx) = self
+                .reg
+                .find_generic_record_in(self.cur_mod, &record_type.key)
+        {
+            if !type_args.is_empty() {
+                let expected_n = self.reg.generic_records[tmpl_idx].param_count;
+                if type_args.len() != expected_n {
+                    let tname = self.reg.generic_records[tmpl_idx].name.clone();
+                    self.diags.push(err(
+                        "K0388",
+                        record_type.span,
+                        format!(
+                            "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                            type_args.len()
+                        ),
+                    ));
+                    return None;
+                }
+                let mut resolved = Vec::with_capacity(type_args.len());
+                for a in type_args {
+                    let t = resolve_type_expr(
+                        a,
+                        self.cur_mod,
+                        self.reg,
+                        record_type.span,
+                        &mut self.diags,
+                    );
+                    if t == Ty::Hata {
+                        return None;
+                    }
+                    resolved.push(t);
+                }
+                self.reg.instantiate_generic_record(
+                    tmpl_idx,
+                    resolved,
+                    record_type.span,
+                    &mut self.diags,
+                )?
+            } else {
+                // Alanlardan tür çıkarımı
+                let tmpl = self.reg.generic_records[tmpl_idx].clone();
+                let mut inferred: Vec<Option<Ty>> = vec![None; tmpl.param_count];
+                for fi in fields {
+                    let f_key = match &fi.field_ref {
+                        WordRef::Word(id) => id.key.clone(),
+                        WordRef::Apostrophe { word, .. } => word.key.clone(),
+                    };
+                    let Some(fidx) = tmpl.fields.iter().position(|f| f.1 == f_key) else {
+                        continue;
+                    };
+                    let val = match &fi.value {
+                        RecordFieldInitValue::Expr(e) => self.expr(e),
+                        RecordFieldInitValue::Nested {
+                            module: nm,
+                            record_type: nt,
+                            fields: nf,
+                        } => {
+                            let Some(ne) = self.build_record_new(nm.as_ref(), nt, &[], nf, fi.span)
+                            else {
+                                continue;
+                            };
+                            ne
+                        }
+                    };
+                    if val.ty != Ty::Hata {
+                        let _ = unify_generic_type(
+                            &tmpl.fields[fidx].2,
+                            &val.ty,
+                            self.reg,
+                            &mut inferred,
+                        );
+                        pre_evaluated.insert(fidx, val);
+                    }
+                }
+                if !inferred.iter().all(Option::is_some) {
+                    self.diags.push(err(
+                        "K0389",
+                        span,
+                        format!(
+                            "`{}` kaydının tür parametreleri alanlardan çıkarılamadı; açıkça tür belirt (ör. `{}[tam sayı]`).",
+                            tmpl.name, tmpl.name
+                        ),
+                    ));
+                    return None;
+                }
+                let resolved: Vec<Ty> = inferred.into_iter().map(|o| o.unwrap()).collect();
+                self.reg.instantiate_generic_record(
+                    tmpl_idx,
+                    resolved,
+                    record_type.span,
+                    &mut self.diags,
+                )?
+            }
+        } else {
+            if !type_args.is_empty() {
+                self.diags.push(err(
+                    "K0388",
+                    record_type.span,
+                    format!("`{}` türü genel tür argümanı almaz.", record_type.text),
+                ));
+                return None;
+            }
+            resolve_record_ref(
+                module,
+                record_type,
+                self.cur_mod,
+                &self.reg.mod_scopes,
+                &mut self.diags,
+            )?
+        };
         let schema = self.reg.records[rec_id as usize].clone();
         let mut assigned: Vec<Option<TExpr>> = vec![None; schema.fields.len()];
         let mut ok = true;
@@ -6230,18 +7156,23 @@ impl<'a> Checker<'a> {
                 ok = false;
                 continue;
             }
-            let mut val = match &fi.value {
-                RecordFieldInitValue::Expr(e) => self.expr(e),
-                RecordFieldInitValue::Nested {
-                    module: nm,
-                    record_type: nt,
-                    fields: nf,
-                } => {
-                    let Some(ne) = self.build_record_new(nm.as_ref(), nt, nf, fi.span) else {
-                        ok = false;
-                        continue;
-                    };
-                    ne
+            let mut val = if let Some(cached) = pre_evaluated.remove(&idx) {
+                cached
+            } else {
+                match &fi.value {
+                    RecordFieldInitValue::Expr(e) => self.expr(e),
+                    RecordFieldInitValue::Nested {
+                        module: nm,
+                        record_type: nt,
+                        fields: nf,
+                    } => {
+                        let Some(ne) = self.build_record_new(nm.as_ref(), nt, &[], nf, fi.span)
+                        else {
+                            ok = false;
+                            continue;
+                        };
+                        ne
+                    }
                 }
             };
             if val.ty == Ty::Hata {
