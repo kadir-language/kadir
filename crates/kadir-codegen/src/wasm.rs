@@ -264,7 +264,9 @@ fn wasm_val_ty(t: Ty) -> ValType {
         | Ty::Json
         | Ty::HttpResp
         | Ty::Record(_)
-        | Ty::Enum(_) => ValType::I64,
+        | Ty::Enum(_)
+        | Ty::Func
+        | Ty::EnvPtr => ValType::I64,
     }
 }
 
@@ -445,6 +447,7 @@ mod tests {
                 name: "ana".to_string(),
                 params: vec![],
                 ret: None,
+                closure_env: vec![],
                 locals: vec![],
                 regs: vec![Ty::Str],
                 blocks: vec![kadir_ir::Block {
