@@ -37,3 +37,21 @@ onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklın
 
 - **Forms:** single-line (`bir iş olarak ... alıp ... sonucunu veren iş`), short (`(x alıp ...)`), multi-line (`AD bir iş olarak ... alıp: ... tamamdır.`), and named function reference (`AD işi`).
 - **Eager collection pipelines:** `süz` (filter), `dönüştür` (map), and `katla` (fold) produce new collections without mutating the input list.
+
+## Generic Functions (Stage 12F-B)
+
+Functions can declare explicit type parameters (`[T]`, `[A, B]`), typed generic parameters (`x T değeri`, `girdi T listesi`, `f (T -> U)`), and infer type arguments at call sites or accept explicit type arguments (`bos_secenek[tam sayı]`).
+
+```kadir title="genel_isler.ak"
+kutula[T] diye bir iş oluştur:
+    x T değeri al.
+    k diye bir Kutu[T] oluştur:
+        değer x olsun.
+        etiket "oto" olsun.
+    tamamdır.
+    k sonucunu geri ver.
+tamamdır.
+
+kutula işini 42 ile yap, sonucu k1 olarak aklında tut.
+f_kutu kutula[tam sayı] işi olsun.
+```
