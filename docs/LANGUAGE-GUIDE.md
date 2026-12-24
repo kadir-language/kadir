@@ -278,9 +278,28 @@ tamamdır.
 - **Sözdizimi:** `durum AD [tanımla]: ... tamamdır.` ile bir veya daha fazla durum (parametresiz veya `alan: tür` biçiminde veri taşıyan) tanımlanır. Değer oluşturmak için hem `DURUM::VARYANT(...)` ifadesi (konumsal veya adlandırılmış argümanlarla) hem de `AD[,] [diye bir] [MODÜL kütüphanesindeki] DURUM'un VARYANT durumunu oluştur[: ... tamamdır. | .]` deyimi desteklenir.
 - **Modül ve kayıt uyumu:** `AD türünü dışarıya aç.` hem kayıtları hem durumları dışa aktarır. Durum türleri kayıt alanlarında, listelerde, sözlüklerde, iş parametrelerinde ve dönüş değerlerinde kullanılabilir; yapısal eşitlik (`eşit mi` / `farklı mı`) desteklenir.
 - **Bellek yönetimi:** `KadirDurum` (`TUR_DURUM = 7`) RC + COW değer semantiği ile yönetilir; `KADIR_LEAK_CHECK=1` altında sıfır sızıntı doğrulanmıştır.
-- **Sonraki alt aşama:** `eşle` desen eşleme (12C) ve `Seçenek[T]` / `Sonuç[T, H]` (12D) sonraki alt aşamalarda eklenecektir.
 
-## 22. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
+## 22. Desen Eşleme (`eşle`) (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12C)
+```kadir
+şekil eşle:
+    Şekil::Nokta =>
+        "Bu bir nokta." de.
+    Şekil::Daire(yarıçap) =>
+        yarıçap de.
+    Şekil::Dikdörtgen(genişlik: g, yükseklik: y) =>
+        g * y de.
+    Şekil::Renkli(Renk::Rgb(k, y, m), etiket) =>
+        etiket de.
+    _ =>
+        "Diğer şekil." de.
+tamamdır.
+```
+- **Eksiksiz durum kontrolü (Exhaustiveness):** Derleyici Maranget desen matrisiyle `eşle` bloğunun tüm durumları ve iç içe varyantları kapsayıp kapsamadığını derleme zamanında denetler. Eksik durum varsa (`Renk::Mavi` gibi) eksik varyant adlarını Türkçe hata mesajıyla bildirir (`K0387`).
+- **Ulaşılamayan kollar (`K0386`):** `_` sonrasında gelen veya önceki kollar tarafından zaten kapsanan yinelemeli desenler derleme hatası verir.
+- **Kapsam ve bellek:** Her kol kendi izole kapsamına sahiptir; bağlanan değişkenler kol dışında erişilemez (`K0301`) ve dış değişkenleri gölgeleyemez (`K0304`). İncelenen ifade (`scrutinee`) yalnızca bir kez değerlendirilir ve COW değer semantiği korunur.
+- **Sonraki alt aşama:** `Seçenek[T]` ve `Sonuç[T, H]` (12D) sonraki alt aşamada eklenecektir.
+
+## 23. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
 - **Harici paket kullanımı (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):**
   - Tireli paketler ve alt modüller tırnaklı yazılır ve `olarak` takma adı zorunludur: `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.`
   - Tire içermeyen tek adlı paketlerde takma ad isteğe bağlıdır: `matematik kütüphanesini kullan.` veya `matematik kütüphanesini mat olarak kullan.`
