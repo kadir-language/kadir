@@ -33,6 +33,18 @@ pub fn rpo_order(f: &Func) -> Vec<usize> {
 }
 
 fn verify_func(m: &Module, f: &Func) -> Result<(), String> {
+    if f.ret == Some(Ty::EnvPtr) {
+        return Err(format!("{}: dönüş türü env_ptr olamaz", f.name));
+    }
+    if f.params.iter().skip(1).any(|t| *t == Ty::EnvPtr) {
+        return Err(format!(
+            "{}: env_ptr yalnızca ilk gizli parametre olabilir",
+            f.name
+        ));
+    }
+    if f.closure_env.contains(&Ty::EnvPtr) {
+        return Err(format!("{}: closure_env içinde env_ptr olamaz", f.name));
+    }
     let mut defined = vec![false; f.regs.len()];
     let nb = f.blocks.len() as u32;
     for bi in rpo_order(f) {
@@ -196,6 +208,95 @@ fn verify_func(m: &Module, f: &Func) -> Result<(), String> {
                         return Err(format!("b{bi}: r{} tanımlanmadan kullanıldı", enum_val.0));
                     }
                     def!(*dst, *field_ty)
+                }
+                Inst::ParamGet { dst, idx } => {
+                    let pt = f
+                        .params
+                        .get(*idx as usize)
+                        .ok_or_else(|| format!("b{bi}: p{idx} parametresi yok"))?;
+                    def!(*dst, *pt)
+                }
+                Inst::ClosureNew {
+                    dst,
+                    func_idx,
+                    capture_kinds,
+                    captures,
+                } => {
+                    let target = m
+                        .funcs
+                        .get(*func_idx as usize)
+                        .ok_or_else(|| format!("b{bi}: kapama hedefi f{func_idx} yok"))?;
+                    if target.params.first() != Some(&Ty::EnvPtr) {
+                        return Err(format!(
+                            "b{bi}: kapama hedefi f{func_idx} ilk parametresi env_ptr olmalı"
+                        ));
+                    }
+                    if capture_kinds.len() != captures.len()
+                        || captures.len() != target.closure_env.len()
+                    {
+                        return Err(format!(
+                            "b{bi}: kapama yakalama sayısı f{func_idx} ile uyuşmuyor"
+                        ));
+                    }
+                    for ((cap_reg, kind), expected_ty) in captures
+                        .iter()
+                        .zip(capture_kinds.iter())
+                        .zip(target.closure_env.iter())
+                    {
+                        use_reg(*cap_reg, *expected_ty, &defined)?;
+                        let expected_kind = if expected_ty.is_heap() {
+                            3u8
+                        } else if *expected_ty == Ty::F64 {
+                            1u8
+                        } else if *expected_ty == Ty::Bool {
+                            2u8
+                        } else {
+                            0u8
+                        };
+                        if *kind != expected_kind {
+                            return Err(format!(
+                                "b{bi}: kapama yakalama türü ({expected_ty}) için geçersiz kind {kind}"
+                            ));
+                        }
+                    }
+                    def!(*dst, Ty::Func)
+                }
+                Inst::ClosureEnvGet {
+                    dst,
+                    env,
+                    index,
+                    ty,
+                } => {
+                    use_reg(*env, Ty::EnvPtr, &defined)?;
+                    let expected_ty = f.closure_env.get(*index as usize).ok_or_else(|| {
+                        format!("b{bi}: kapama ortamı indeksi {index} sınır dışı")
+                    })?;
+                    if *expected_ty != *ty {
+                        return Err(format!("b{bi}: kapama ortamı türü {ty} != {expected_ty}"));
+                    }
+                    def!(*dst, *ty)
+                }
+                Inst::CallIndirect {
+                    dst,
+                    callee,
+                    sig,
+                    args,
+                } => {
+                    use_reg(*callee, Ty::Func, &defined)?;
+                    if sig.params.contains(&Ty::EnvPtr) || sig.ret == Some(Ty::EnvPtr) {
+                        return Err(format!("b{bi}: CallIndirect imzasında env_ptr olamaz"));
+                    }
+                    if sig.params.len() != args.len() {
+                        return Err(format!("b{bi}: dolaylı çağrı argüman sayısı uyuşmuyor"));
+                    }
+                    for (r, pt) in args.iter().zip(sig.params.iter()) {
+                        use_reg(*r, *pt, &defined)?;
+                    }
+                    match (dst, sig.ret) {
+                        (Some(d), Some(rt)) => def!(*d, rt),
+                        (None, None) => {}
+                        _ => return Err(format!("b{bi}: dolaylı çağrı dönüş değeri uyuşmuyor")),
+                    }
                 }
                 Inst::RecordGet {
                     dst, rec, field_ty, ..
@@ -926,6 +1027,7 @@ mod tests {
                 name: "ana".into(),
                 params: vec![],
                 ret: None,
+                closure_env: vec![],
                 locals: vec![],
                 regs: vec![Ty::Enum(0), Ty::I64, Ty::Enum(0), Ty::I64, Ty::I64],
                 blocks: vec![Block {
@@ -969,6 +1071,7 @@ mod tests {
                 name: "ana".into(),
                 params: vec![],
                 ret: None,
+                closure_env: vec![],
                 locals: vec![],
                 regs: vec![Ty::I64, Ty::I64],
                 blocks: vec![Block {
@@ -1030,6 +1133,7 @@ tamamdır.
                 name: "ana".into(),
                 params: vec![],
                 ret: None,
+                closure_env: vec![],
                 locals: vec![],
                 regs: vec![Ty::I64, Ty::I64],
                 blocks: vec![Block {
@@ -1047,5 +1151,132 @@ tamamdır.
             },
         };
         assert!(verify(&gecersiz_field).is_err());
+    }
+
+    #[test]
+    fn kapama_ir_dogrulama_gecerli_ve_hatali() {
+        let gecerli = Module {
+            strings: vec![],
+            funcs: vec![Func {
+                name: "kapama_0".into(),
+                params: vec![Ty::EnvPtr, Ty::I64],
+                ret: Some(Ty::I64),
+                closure_env: vec![Ty::I64],
+                locals: vec![],
+                regs: vec![Ty::EnvPtr, Ty::I64, Ty::I64, Ty::I64],
+                blocks: vec![Block {
+                    insts: vec![
+                        Inst::ParamGet {
+                            dst: Reg(0),
+                            idx: 0,
+                        },
+                        Inst::ParamGet {
+                            dst: Reg(1),
+                            idx: 1,
+                        },
+                        Inst::ClosureEnvGet {
+                            dst: Reg(2),
+                            env: Reg(0),
+                            index: 0,
+                            ty: Ty::I64,
+                        },
+                        Inst::Bin {
+                            dst: Reg(3),
+                            op: BinKind::IAdd,
+                            a: Reg(1),
+                            b: Reg(2),
+                            line: 1,
+                        },
+                    ],
+                    term: Term::ReturnVal(Some(Reg(3))),
+                }],
+            }],
+            main: Func {
+                name: "ana".into(),
+                params: vec![],
+                ret: None,
+                closure_env: vec![],
+                locals: vec![],
+                regs: vec![Ty::I64, Ty::Func, Ty::I64, Ty::I64],
+                blocks: vec![Block {
+                    insts: vec![
+                        Inst::ConstI { dst: Reg(0), v: 10 },
+                        Inst::ClosureNew {
+                            dst: Reg(1),
+                            func_idx: 0,
+                            capture_kinds: vec![0],
+                            captures: vec![Reg(0)],
+                        },
+                        Inst::ConstI { dst: Reg(2), v: 5 },
+                        Inst::CallIndirect {
+                            dst: Some(Reg(3)),
+                            callee: Reg(1),
+                            sig: FuncSig {
+                                params: vec![Ty::I64],
+                                ret: Some(Ty::I64),
+                            },
+                            args: vec![Reg(2)],
+                        },
+                    ],
+                    term: Term::Return,
+                }],
+            },
+        };
+        assert!(verify(&gecerli).is_ok(), "{:?}", verify(&gecerli));
+
+        // Geçersiz: ClosureEnvGet sınır dışı indeks
+        let mut hatali_indeks = gecerli.clone();
+        hatali_indeks.funcs[0].blocks[0].insts[2] = Inst::ClosureEnvGet {
+            dst: Reg(2),
+            env: Reg(0),
+            index: 1,
+            ty: Ty::I64,
+        };
+        assert!(verify(&hatali_indeks).is_err());
+
+        // Geçersiz: ClosureEnvGet tür uyuşmazlığı
+        let mut hatali_tur = gecerli.clone();
+        hatali_tur.funcs[0].blocks[0].insts[2] = Inst::ClosureEnvGet {
+            dst: Reg(2),
+            env: Reg(0),
+            index: 0,
+            ty: Ty::Str,
+        };
+        assert!(verify(&hatali_tur).is_err());
+
+        // Geçersiz: CallIndirect imza argüman türü uyuşmazlığı
+        let mut hatali_imza = gecerli.clone();
+        hatali_imza.main.blocks[0].insts[3] = Inst::CallIndirect {
+            dst: Some(Reg(3)),
+            callee: Reg(1),
+            sig: FuncSig {
+                params: vec![Ty::Bool],
+                ret: Some(Ty::I64),
+            },
+            args: vec![Reg(2)],
+        };
+        assert!(verify(&hatali_imza).is_err());
+
+        // Geçersiz: EnvPtr dönüş değeri olarak döndürülemez
+        let hatali_env_ret = Module {
+            strings: vec![],
+            funcs: vec![Func {
+                name: "kotu".into(),
+                params: vec![Ty::EnvPtr],
+                ret: Some(Ty::EnvPtr),
+                closure_env: vec![],
+                locals: vec![],
+                regs: vec![Ty::EnvPtr],
+                blocks: vec![Block {
+                    insts: vec![Inst::ParamGet {
+                        dst: Reg(0),
+                        idx: 0,
+                    }],
+                    term: Term::ReturnVal(Some(Reg(0))),
+                }],
+            }],
+            main: gecerli.main.clone(),
+        };
+        assert!(verify(&hatali_env_ret).is_err());
     }
 }
