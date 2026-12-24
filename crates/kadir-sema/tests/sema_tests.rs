@@ -655,3 +655,134 @@ sayılar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklın
         "K0391",
     );
 }
+
+#[test]
+fn asama12f_a_genel_turler_ve_sinirlar() {
+    // Olumlu: tek/çoklu tür parametresi, iç içe türler, önbellek isabeti, alanlardan çıkarım, bağımsız T, sonlu recursive
+    let ok_src = r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+Sarmal[T] diye bir tür tanımla:
+    iç T türünde olsun.
+tamamdır.
+
+Çift[A, B] diye bir tür tanımla:
+    ilk A türünde olsun.
+    ikinci B türünde olsun.
+tamamdır.
+
+DiziKutusu[eleman] diye bir tür tanımla:
+    öğeler Liste[eleman] türünde olsun.
+    varsayılan Seçenek[eleman] türünde olsun.
+tamamdır.
+
+durum BağlıListe[T]:
+    BosHal
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+k1 diye bir Kutu[tam sayı] oluştur:
+    değer 10 olsun.
+    etiket "a" olsun.
+tamamdır.
+
+k1_tekrar diye bir Kutu[tam sayı] oluştur:
+    değer 20 olsun.
+    etiket "b" olsun.
+tamamdır.
+
+k2 diye bir Kutu[metin] oluştur:
+    değer "selam" olsun.
+    etiket "c" olsun.
+tamamdır.
+
+k3 diye bir Kutu oluştur:
+    değer 99 olsun.
+    etiket "çıkarım" olsun.
+tamamdır.
+
+s1 diye bir Sarmal[tam sayı] oluştur:
+    iç 5 olsun.
+tamamdır.
+
+c1 diye bir Çift[tam sayı, metin] oluştur:
+    ilk 1 olsun.
+    ikinci "iki" olsun.
+tamamdır.
+
+dk1 diye bir DiziKutusu[Seçenek[tam sayı]] oluştur:
+    öğeler [Seçenek[tam sayı]::Var(7)] olsun.
+    varsayılan Seçenek[Seçenek[tam sayı]]::Yok olsun.
+tamamdır.
+
+bl1 BağlıListe[tam sayı]::Dugum(1, BağlıListe[tam sayı]::Dugum(2, BağlıListe[tam sayı]::BosHal)) olsun.
+bl1 eşle:
+    BağlıListe::Dugum(v, _) =>
+        v de.
+    BağlıListe::BosHal =>
+        0 de.
+tamamdır.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let p = kadir_syntax::parse(&sm.text);
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let c = kadir_sema::check(&p.program, &sm);
+    assert!(!c.has_errors(), "{:?}", c.diagnostics);
+
+    // K0389: eksik tür çıkarımı (alanlardan parametre çıkarılamıyor)
+    sema_err(
+        r#"
+BoşKutu[T] diye bir tür tanımla:
+    etiket metin türünde olsun.
+tamamdır.
+bk diye bir BoşKutu oluştur:
+    etiket "x" olsun.
+tamamdır.
+"#,
+        "K0389",
+    );
+
+    // K0388: yanlış tür argümanı sayısı
+    sema_err(
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+tamamdır.
+k diye bir Kutu[tam sayı, metin] oluştur:
+    değer 1 olsun.
+tamamdır.
+"#,
+        "K0388",
+    );
+
+    // K0355: sonsuz büyüyen tür zinciri (A[T] -> A[Kutu[T]])
+    sema_err(
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+tamamdır.
+durum Büyüyen[T]:
+    Son
+    Katman(alt: Büyüyen[Kutu[T]])
+tamamdır.
+b Büyüyen[tam sayı]::Son olsun.
+"#,
+        "K0355",
+    );
+
+    // K0348: MAX_TYPE_DEPTH (16) sınırı
+    sema_err(
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+tamamdır.
+k diye bir Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[Kutu[tam sayı]]]]]]]]]]]]]]]] oluştur:
+    değer 1 olsun.
+tamamdır.
+"#,
+        "K0348",
+    );
+}
