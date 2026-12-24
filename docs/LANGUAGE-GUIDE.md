@@ -346,11 +346,39 @@ onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklın
 - **Değerle yakalama:** Closure yalnızca tanımlandığı noktada görünür olan dış değişkenleri **değerle** yakalar; yakalanan değişken sonradan `artık` ile güncellense bile closure'ın kopyası değişmez. Closure içinden yakalanan değişken değiştirilemez (`K0395`). İsimli `diye bir iş oluştur:` gövdeleri izole kalır.
 - **Yüksek dereceli işler ve tür notasyonu:** İş değerleri parametre/dönüş olarak aktarılabilir (`(tam sayı, tam sayı -> tam sayı)`, dönüşsüz için `(tam sayı -> yok)`). `süz`, `dönüştür` ve `katla` eager çalışır ve girdi listesini değiştirmez. İş değerleri doğrudan yazdırılamaz (`K0394`) ve karşılaştırılamaz (`K0393`).
 
-## 25. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
+## 25. Kullanıcı Tanımlı Genel Türler (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12F-A)
+```kadir
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+durum BağlıListe[T]:
+    ListeBos
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+k1 diye bir Kutu[tam sayı] oluştur:
+    değer 42 olsun.
+    etiket "sayı" olsun.
+tamamdır.
+
+// Alanlardan tam tür çıkarımı:
+k2 diye bir Kutu oluştur:
+    değer "merhaba" olsun.
+    etiket "yazı" olsun.
+tamamdır.
+
+bl BağlıListe[tam sayı]::Dugum(10, BağlıListe[tam sayı]::ListeBos) olsun.
+```
+- **Desteklenen biçimler:** Tek ve çoklu tür parametreli kayıtlar (`Kutu[T]`, `Çift[A, B]`), parametrik enum'lar (`durum SonucKutusu[T, H]`), iç içe türler (`Kutu[Kutu[metin]]`, `DiziKutusu[Seçenek[tam sayı]]`) ve sonlu özyinelemeli/karşılıklı özyinelemeli ADT'ler (`BağlıListe[T]`).
+- **Korumalar:** Sürekli büyüyen tür zinciri (`A[T] -> A[Kutu[T]]`) `K0355`, `MAX_TYPE_DEPTH = 16` sınırı `K0348`, eksik tür çıkarımı `K0389` ve yanlış argüman sayısı `K0388` ile reddedilir.
+
+## 26. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
 - **Harici paket kullanımı (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):**
   - Tireli paketler ve alt modüller tırnaklı yazılır ve `olarak` takma adı zorunludur: `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.`
   - Tire içermeyen tek adlı paketlerde takma ad isteğe bağlıdır: `matematik kütüphanesini kullan.` veya `matematik kütüphanesini mat olarak kullan.`
   - Tırnaksız tireli paket adları (`ornek-matematik kütüphanesini kullan.`) sözdizimi hatası (`K0301`) verir.
   - Doğrudan `kadir.toml` bağımlılığı olmayan geçişli paketler ve paketin `[moduller]` bölümünde açıkça bildirilmeyen alt modüller reddedilir.
   - `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI komutları Aşama 9G ile tamamlanmıştır (üretim deposu ve anahtarı henüz bulunmadığından çevrimiçi akışlar yerel HTTPS test deposuyla doğrulanmıştır; üretim bağlantısı kapalı tutulur).
-- **Diğer ertelenenler:** Kullanıcı tanımlı genel türler (`durum[T]`, `tür[T]`, `iş[T]`) ve özellik/trait yapıları (12F) sonraki alt aşamaya bırakılmıştır (`Seçenek[T]` ve `Sonuç[T, H]` yerleşik parametrik ADT çekirdeği olarak 12D'de, closure ve yüksek dereceli işler 12E'de uygulanmıştır).
+- **Diğer ertelenenler:** Genel işler (`iş[T]`, 12F-B), özellik/trait sistemi (12F-C) ve modüller arası tam generic dışa aktarım (12F-D) sonraki alt aşamalara bırakılmıştır (`tür[T]` ve `durum[T]` 12F-A'da uygulanmıştır).
