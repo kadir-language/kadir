@@ -145,7 +145,3 @@ Tüm yeni özellikler mevcut 8-crate boru hattından (`kadir-syntax` $\to$ `kadi
 3. **Geriye dönük uyumluluk ve riskler:**
    - `olsun.` varsayılan olarak değiştirilebilir kalacağı için mevcut tüm `.ak` örnekleri (`25/25`) ve `124/124` test bozulmaz.
    - Özyinelemeli ADT'ler (ör. `ListeDüğümü` içinde `Seçenek[ListeDüğümü]`) sınırsız değer kopyalaması yerine heap işaretçisi (`KadirDurum`) üzerinden temsil edildiği için sonsuz boyut hatası oluşmaz; ancak döngüsel referans yasağı korunur.
-
----
-
-*Onayınızla **Aşama 12A (Sabit ve Değiştirilebilir Değerler)** uygulamasına geçebilirim.*
