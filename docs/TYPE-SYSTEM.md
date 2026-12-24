@@ -56,3 +56,7 @@ Parametre türleri yazılmaz. Her **farklı argüman türü demeti** için iş g
 - **İzole isimli iş vs. lexical closure:** İsimli `diye bir iş oluştur:` gövdeleri dış kapsamı görmemeye devam eder. Anonim closure'lar yalnızca tanımlandıkları sözcüksel kapsamdaki görünür dış değişkenleri **değerle** yakalar.
 - **Salt okunurluk ve tanım kuralları:** Yakalanan dış değişken closure içinden değiştirilemez (`K0395`). Closure'lar kendi adını yakalayamaz (özyinelemeli closure ilk sürümde yok), karşılaştırılamaz (`K0393`) ve doğrudan yazdırılamaz (`K0394`).
 - **İsimli iş değeri (`AD işi`):** Tekil somut imzaya bağlandığında (ör. `süz`/`dönüştür`/`katla` veya yüksek dereceli çağrı argümanı) sıfır-yakalamalı `KadirKapama` sarıcısına dönüştürülür; bağlamsız belirsiz referans `K0392` ile reddedilir.
+
+## 10. Aşama 12F-A & 12F-B — Parametrik Türler ve Genel İş Çıkarımı
+- **Şablon kimliği ve önbellek:** `TypeTemplateId = (CanonicalModule, decl_id)` ile yerel kimliklerden bağımsız şablon kimliği tutulur. `BağlıListe[T]` gibi sabit argümanlı sonlu özyineleme ön-kayıt ile desteklenir; sürekli büyüyen tür zinciri `K0355` / `K0348` ve `MAX_TYPE_DEPTH = 16` ile reddedilir.
+- **Genel işler (`iş[T]`):** `TypeSubst` (`GenericTypeRef` + `unify_generic_type`) parametrelerden tür çıkarır; çelişki `K0390`, çıkarılamayan dönüş parametresi `K0389`, yanlış argüman sayısı `K0388` verir. Somutlaşmış genel işler `(FuncGlobalKey, Vec<Ty>)` önbelleğini paylaşır ve `AD[T] işi` ile sıfır-yakalamalı `KadirKapama` olarak aktarılabilir.
