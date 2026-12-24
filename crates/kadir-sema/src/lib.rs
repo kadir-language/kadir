@@ -637,6 +637,82 @@ enum InstState {
     Done(Option<Ty>),
 }
 
+#[derive(Clone, Debug)]
+enum GenericFieldTy {
+    Param(usize),
+}
+
+#[derive(Clone, Debug)]
+struct GenericVariantTemplate {
+    name: String,
+    key: String,
+    tag: u16,
+    fields: Vec<(String, String, GenericFieldTy)>,
+}
+
+#[derive(Clone, Debug)]
+struct GenericEnumTemplate {
+    name: String,
+    key: String,
+    param_count: usize,
+    variants: Vec<GenericVariantTemplate>,
+}
+
+fn builtin_generic_enums() -> Vec<GenericEnumTemplate> {
+    vec![
+        GenericEnumTemplate {
+            name: "Seçenek".to_string(),
+            key: morph::ident_key("Seçenek"),
+            param_count: 1,
+            variants: vec![
+                GenericVariantTemplate {
+                    name: "Var".to_string(),
+                    key: morph::ident_key("Var"),
+                    tag: 0,
+                    fields: vec![(
+                        "değer".to_string(),
+                        morph::ident_key("değer"),
+                        GenericFieldTy::Param(0),
+                    )],
+                },
+                GenericVariantTemplate {
+                    name: "Yok".to_string(),
+                    key: "yok".to_string(),
+                    tag: 1,
+                    fields: vec![],
+                },
+            ],
+        },
+        GenericEnumTemplate {
+            name: "Sonuç".to_string(),
+            key: morph::ident_key("Sonuç"),
+            param_count: 2,
+            variants: vec![
+                GenericVariantTemplate {
+                    name: "Başarılı".to_string(),
+                    key: morph::ident_key("Başarılı"),
+                    tag: 0,
+                    fields: vec![(
+                        "değer".to_string(),
+                        morph::ident_key("değer"),
+                        GenericFieldTy::Param(0),
+                    )],
+                },
+                GenericVariantTemplate {
+                    name: "Başarısız".to_string(),
+                    key: morph::ident_key("Başarısız"),
+                    tag: 1,
+                    fields: vec![(
+                        "hata".to_string(),
+                        morph::ident_key("hata"),
+                        GenericFieldTy::Param(1),
+                    )],
+                },
+            ],
+        },
+    ]
+}
+
 struct FuncRegistry {
     defs: HashMap<String, FuncDefInfo>,
     instances: HashMap<(String, Vec<Ty>), usize>,
@@ -644,7 +720,62 @@ struct FuncRegistry {
     funcs: Vec<Option<TFunc>>,
     records: Vec<RecordSchema>,
     enums: Vec<EnumSchema>,
+    generic_enums: Vec<GenericEnumTemplate>,
+    mono_enums: HashMap<(u32, Vec<Ty>), u32>,
+    mono_reverse: HashMap<u32, u32>,
     mod_scopes: Vec<ModuleScope>,
+}
+
+impl FuncRegistry {
+    fn find_generic_enum(&self, key: &str) -> Option<u32> {
+        self.generic_enums
+            .iter()
+            .position(|g| g.key == key)
+            .map(|i| i as u32)
+    }
+
+    fn instantiate_generic_enum(&mut self, tmpl_id: u32, args: Vec<Ty>) -> u32 {
+        let key = (tmpl_id, args.clone());
+        if let Some(&eid) = self.mono_enums.get(&key) {
+            return eid;
+        }
+        let tmpl = &self.generic_enums[tmpl_id as usize];
+        let args_str: Vec<String> = args.iter().map(|t| t.ad()).collect();
+        let concrete_name = format!("{}[{}]", tmpl.name, args_str.join(", "));
+        let variants = tmpl
+            .variants
+            .iter()
+            .map(|v| EnumVariantSchema {
+                tag: v.tag,
+                name: v.name.clone(),
+                key: v.key.clone(),
+                fields: v
+                    .fields
+                    .iter()
+                    .map(|(fname, fkey, fty)| {
+                        let resolved_ty = match fty {
+                            GenericFieldTy::Param(idx) => args[*idx].clone(),
+                        };
+                        RecordFieldSchema {
+                            name: fname.clone(),
+                            key: fkey.clone(),
+                            ty: resolved_ty,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let eid = self.enums.len() as u32;
+        self.enums.push(EnumSchema {
+            id: eid,
+            name: concrete_name.clone(),
+            key: morph::ident_key(&concrete_name),
+            variants,
+        });
+        self.mono_enums.insert(key, eid);
+        self.mono_reverse.insert(eid, tmpl_id);
+        eid
+    }
 }
 
 pub fn check(program: &Program, sm: &SourceMap) -> CheckResult {
@@ -672,6 +803,9 @@ pub fn check_with_module_graph(
         funcs: Vec::new(),
         records: Vec::new(),
         enums: Vec::new(),
+        generic_enums: builtin_generic_enums(),
+        mono_enums: HashMap::new(),
+        mono_reverse: HashMap::new(),
         mod_scopes: Vec::with_capacity(modules.len() + 1),
     };
     let mut diags = Vec::new();
@@ -885,7 +1019,7 @@ pub fn check_with_module_graph(
                 continue;
             }
             seen_fields.insert(f.name.key.clone(), f.name.span);
-            let ty = resolve_type_expr(&f.ty, rr.unit_idx, &reg.mod_scopes, f.span, &mut diags);
+            let ty = resolve_type_expr(&f.ty, rr.unit_idx, &mut reg, f.span, &mut diags);
             resolved_fields.push(RecordFieldSchema {
                 name: f.name.text.clone(),
                 key: f.name.key.clone(),
@@ -927,7 +1061,7 @@ pub fn check_with_module_graph(
                     continue;
                 }
                 seen_fields.insert(f.name.key.clone(), f.name.span);
-                let ty = resolve_type_expr(&f.ty, re.unit_idx, &reg.mod_scopes, f.span, &mut diags);
+                let ty = resolve_type_expr(&f.ty, re.unit_idx, &mut reg, f.span, &mut diags);
                 resolved_fields.push(RecordFieldSchema {
                     name: f.name.text.clone(),
                     key: f.name.key.clone(),
@@ -1096,7 +1230,7 @@ fn resolve_record_ref(
 fn resolve_type_expr(
     te: &TypeExpr,
     unit_idx: usize,
-    mod_scopes: &[ModuleScope],
+    reg: &mut FuncRegistry,
     _span: Span,
     diags: &mut Vec<Diagnostic>,
 ) -> Ty {
@@ -1105,18 +1239,59 @@ fn resolve_type_expr(
         TypeExpr::Ondalik => Ty::Ondalik,
         TypeExpr::Metin => Ty::Metin,
         TypeExpr::Mantik => Ty::Mantik,
-        TypeExpr::Liste(ic) => Ty::Liste(Box::new(resolve_type_expr(
-            ic, unit_idx, mod_scopes, _span, diags,
-        ))),
+        TypeExpr::Liste(ic) => {
+            Ty::Liste(Box::new(resolve_type_expr(ic, unit_idx, reg, _span, diags)))
+        }
         TypeExpr::Sozluk(k, v) => Ty::Sozluk(
-            Box::new(resolve_type_expr(k, unit_idx, mod_scopes, _span, diags)),
-            Box::new(resolve_type_expr(v, unit_idx, mod_scopes, _span, diags)),
+            Box::new(resolve_type_expr(k, unit_idx, reg, _span, diags)),
+            Box::new(resolve_type_expr(v, unit_idx, reg, _span, diags)),
         ),
+        TypeExpr::Applied { module, name, args } => {
+            if module.is_some() {
+                diags.push(err(
+                    "K0388",
+                    name.span,
+                    "Yerleşik genel türler (`Seçenek`, `Sonuç`) kütüphane ön eki olmadan kullanılır.",
+                ));
+                return Ty::Hata;
+            }
+            let Some(tmpl_id) = reg.find_generic_enum(&name.key) else {
+                diags.push(err(
+                    "K0372",
+                    name.span,
+                    format!("`{}` adında genel bir durum türü yok.", name.text),
+                ));
+                return Ty::Hata;
+            };
+            let expected_n = reg.generic_enums[tmpl_id as usize].param_count;
+            if args.len() != expected_n {
+                let tname = reg.generic_enums[tmpl_id as usize].name.clone();
+                diags.push(err(
+                    "K0388",
+                    name.span,
+                    format!(
+                        "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                        args.len()
+                    ),
+                ));
+                return Ty::Hata;
+            }
+            let mut resolved_args = Vec::with_capacity(args.len());
+            for a in args {
+                let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
+                if t == Ty::Hata {
+                    return Ty::Hata;
+                }
+                resolved_args.push(t);
+            }
+            let eid = reg.instantiate_generic_enum(tmpl_id, resolved_args);
+            Ty::Enum(eid)
+        }
         TypeExpr::Kayit { module, name } => {
             if let Some(m_id) = module {
-                let ms = &mod_scopes[unit_idx];
+                let ms = &reg.mod_scopes[unit_idx];
                 if let Some(&target_idx) = ms.imported.get(&m_id.key) {
-                    let target_ms = &mod_scopes[target_idx];
+                    let target_ms = &reg.mod_scopes[target_idx];
                     if let Some(&rid) = target_ms.exported_records.get(&name.key) {
                         return Ty::Kayit(rid);
                     }
@@ -1125,12 +1300,24 @@ fn resolve_type_expr(
                     }
                 }
             } else {
-                let ms = &mod_scopes[unit_idx];
+                if let Some(tmpl_id) = reg.find_generic_enum(&name.key) {
+                    let expected_n = reg.generic_enums[tmpl_id as usize].param_count;
+                    let tname = reg.generic_enums[tmpl_id as usize].name.clone();
+                    diags.push(err(
+                        "K0388",
+                        name.span,
+                        format!(
+                            "`{tname}` genel bir türdür; {expected_n} tür argümanı belirtmelisin (ör. `Seçenek[tam sayı]`)."
+                        ),
+                    ));
+                    return Ty::Hata;
+                }
+                let ms = &reg.mod_scopes[unit_idx];
                 if let Some(&eid) = ms.local_enums.get(&name.key) {
                     return Ty::Enum(eid);
                 }
             }
-            match resolve_record_ref(module.as_ref(), name, unit_idx, mod_scopes, diags) {
+            match resolve_record_ref(module.as_ref(), name, unit_idx, &reg.mod_scopes, diags) {
                 Some(rid) => Ty::Kayit(rid),
                 None => Ty::Hata,
             }
@@ -4415,6 +4602,7 @@ impl<'a> Checker<'a> {
             PatternKind::EnumVariant {
                 module,
                 enum_type,
+                type_args,
                 variant,
                 args,
             } => {
@@ -4431,7 +4619,38 @@ impl<'a> Checker<'a> {
                     }
                     return None;
                 };
-                let resolved_eid = self.resolve_enum_ref(module.as_ref(), enum_type)?;
+                let resolved_eid = if module.is_none()
+                    && let Some(tmpl_id) = self.reg.find_generic_enum(&enum_type.key)
+                {
+                    if type_args.is_empty() {
+                        if self.reg.mono_reverse.get(&expected_eid) == Some(&tmpl_id) {
+                            expected_eid
+                        } else {
+                            let expected_name = self.reg.enums[expected_eid as usize].name.clone();
+                            let got_name = self.reg.generic_enums[tmpl_id as usize].name.clone();
+                            self.diags.push(terr(
+                                "K0382",
+                                pat.span,
+                                format!(
+                                    "Bu eşlemede `{expected_name}` durumu bekleniyordu ama `{got_name}` desenini yazdın."
+                                ),
+                            ));
+                            return None;
+                        }
+                    } else {
+                        self.resolve_generic_enum_with_args(tmpl_id, type_args, enum_type.span)?
+                    }
+                } else {
+                    if !type_args.is_empty() {
+                        self.diags.push(err(
+                            "K0388",
+                            enum_type.span,
+                            format!("`{}` türü genel tür argümanı almaz.", enum_type.text),
+                        ));
+                        return None;
+                    }
+                    self.resolve_enum_ref(module.as_ref(), enum_type)?
+                };
                 if resolved_eid != expected_eid {
                     let expected_name = self.reg.enums[expected_eid as usize].name.clone();
                     let got_name = self.reg.enums[resolved_eid as usize].name.clone();
@@ -4712,15 +4931,117 @@ impl<'a> Checker<'a> {
         })
     }
 
+    fn resolve_generic_enum_with_args(
+        &mut self,
+        tmpl_id: u32,
+        type_args: &[TypeExpr],
+        span: Span,
+    ) -> Option<u32> {
+        let expected_n = self.reg.generic_enums[tmpl_id as usize].param_count;
+        if type_args.len() != expected_n {
+            let tname = self.reg.generic_enums[tmpl_id as usize].name.clone();
+            self.diags.push(err(
+                "K0388",
+                span,
+                format!(
+                    "`{tname}` türü {expected_n} tür parametresi bekliyor ama {} tane verdin.",
+                    type_args.len()
+                ),
+            ));
+            return None;
+        }
+        let mut resolved = Vec::with_capacity(type_args.len());
+        for a in type_args {
+            let t = resolve_type_expr(a, self.cur_mod, self.reg, span, &mut self.diags);
+            if t == Ty::Hata {
+                return None;
+            }
+            resolved.push(t);
+        }
+        Some(self.reg.instantiate_generic_enum(tmpl_id, resolved))
+    }
+
     fn check_enum_expr(
         &mut self,
         module: Option<&Ident>,
         enum_type: &Ident,
+        type_args: &[TypeExpr],
         variant: &Ident,
         args: &[kadir_syntax::ast::EnumArgInit],
         span: Span,
     ) -> Option<TExpr> {
-        let eid = self.resolve_enum_ref(module, enum_type)?;
+        let eid = if module.is_none()
+            && let Some(tmpl_id) = self.reg.find_generic_enum(&enum_type.key)
+        {
+            if !type_args.is_empty() {
+                self.resolve_generic_enum_with_args(tmpl_id, type_args, enum_type.span)?
+            } else {
+                // Argümanlardan tür parametresi çıkarımı (örn. Seçenek::Var(42))
+                let tmpl = self.reg.generic_enums[tmpl_id as usize].clone();
+                let Some(v_tmpl) = tmpl.variants.iter().find(|v| v.key == variant.key) else {
+                    self.diags.push(err(
+                        "K0373",
+                        variant.span,
+                        format!(
+                            "`{}` durumunda `{}` adında bir seçenek yok.",
+                            tmpl.name, variant.text
+                        ),
+                    ));
+                    return None;
+                };
+                if tmpl.param_count == 1
+                    && v_tmpl.fields.len() == 1
+                    && args.len() == 1
+                    && args[0]
+                        .name
+                        .as_ref()
+                        .is_none_or(|n| n.key == v_tmpl.fields[0].1)
+                {
+                    let val_te = self.expr(&args[0].value);
+                    if val_te.ty == Ty::Hata {
+                        return None;
+                    }
+                    let eid = self
+                        .reg
+                        .instantiate_generic_enum(tmpl_id, vec![val_te.ty.clone()]);
+                    let elem_kinds = vec![val_te.ty.clone()];
+                    return Some(TExpr {
+                        kind: TExprKind::EnumNew {
+                            enum_id: eid,
+                            tag: v_tmpl.tag,
+                            field_types: elem_kinds,
+                            values: vec![val_te],
+                        },
+                        ty: Ty::Enum(eid),
+                        span,
+                    });
+                }
+                let ex = if tmpl.name == "Seçenek" {
+                    "Seçenek[tam sayı]::Yok"
+                } else {
+                    "Sonuç[tam sayı, metin]::Başarılı(42)"
+                };
+                self.diags.push(err(
+                    "K0389",
+                    span,
+                    format!(
+                        "`{}::{}` için tür argümanları çıkarılamadı; açıkça tür belirt (ör. `{ex}`).",
+                        tmpl.name, variant.text
+                    ),
+                ));
+                return None;
+            }
+        } else {
+            if !type_args.is_empty() {
+                self.diags.push(err(
+                    "K0388",
+                    enum_type.span,
+                    format!("`{}` türü genel tür argümanı almaz.", enum_type.text),
+                ));
+                return None;
+            }
+            self.resolve_enum_ref(module, enum_type)?
+        };
         let schema = self.reg.enums[eid as usize].clone();
         let Some(var_schema) = schema
             .variants
@@ -5856,10 +6177,11 @@ impl<'a> Checker<'a> {
             ExprKind::EnumInit {
                 module,
                 enum_type,
+                type_args,
                 variant,
                 args,
             } => self
-                .check_enum_expr(module.as_ref(), enum_type, variant, args, span)
+                .check_enum_expr(module.as_ref(), enum_type, type_args, variant, args, span)
                 .unwrap_or_else(|| Self::poison(span)),
         }
     }
