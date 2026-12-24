@@ -13,6 +13,7 @@ pub const TUR_JSON: u32 = 4;
 pub const TUR_HTTP_CEVAP: u32 = 5;
 pub const TUR_KAYIT: u32 = 6;
 pub const TUR_DURUM: u32 = 7;
+pub const TUR_KAPAMA: u32 = 8;
 
 pub const ELEM_TAM: u8 = 0;
 pub const ELEM_ONDALIK: u8 = 1;
