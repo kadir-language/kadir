@@ -40,6 +40,7 @@ pub enum TokKind {
     Plus,
     Minus,
     Arrow,
+    FatArrow,
     Star,
     Slash,
     SlashSlash,
@@ -364,6 +365,11 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 }
             }
             other => {
+                if other == '=' && i + 1 < n && chars[i + 1].1 == '>' {
+                    toks.push(single(TokKind::FatArrow, 2));
+                    i += 2;
+                    continue;
+                }
                 let span = Span::new(start, end_of(i + 1));
                 let ipucu = match other {
                     '=' => " Değer vermek için `yaş 20 olsun.` gibi yazabilirsin.",
