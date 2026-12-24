@@ -985,4 +985,67 @@ mod tests {
         };
         assert!(verify(&gecersiz).is_err());
     }
+
+    #[test]
+    fn esle_karar_agaci_ve_hata_denetimi() {
+        let src = r#"
+durum Renk:
+    Kırmızı
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+r1 Renk::Rgb(10, 20, 30) olsun.
+r1 eşle:
+    Renk::Kırmızı =>
+        0 de.
+    Renk::Rgb(k, y, m) =>
+        k + y + m de.
+tamamdır.
+"#;
+        let sm = kadir_diagnostics::SourceMap::new("<test>", src.to_string());
+        let parsed = kadir_syntax::parse(&sm.text);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let checked = kadir_sema::check(&parsed.program, &sm);
+        assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+        let ir = crate::lower::lower(&checked.program, &sm);
+        assert!(verify(&ir).is_ok());
+
+        // EnumTag ve EnumField yönergelerinin üretildiğini doğrula
+        let has_tag = ir.main.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|inst| matches!(inst, Inst::EnumTag { .. }))
+        });
+        let has_field = ir.main.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|inst| matches!(inst, Inst::EnumField { .. }))
+        });
+        assert!(has_tag && has_field);
+
+        // Geçersiz: EnumField hedefi Enum olmayan bir yazmaçta reddedilir
+        let gecersiz_field = Module {
+            strings: vec![],
+            funcs: vec![],
+            main: Func {
+                name: "ana".into(),
+                params: vec![],
+                ret: None,
+                locals: vec![],
+                regs: vec![Ty::I64, Ty::I64],
+                blocks: vec![Block {
+                    insts: vec![
+                        Inst::ConstI { dst: Reg(0), v: 5 },
+                        Inst::EnumField {
+                            dst: Reg(1),
+                            enum_val: Reg(0),
+                            field_idx: 0,
+                            field_ty: Ty::I64,
+                        },
+                    ],
+                    term: Term::Return,
+                }],
+            },
+        };
+        assert!(verify(&gecersiz_field).is_err());
+    }
 }
