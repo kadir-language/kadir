@@ -89,3 +89,14 @@ Yalnızca belirtilen kalıp biçimleri: emir kipi (`ekle`, `çıkar`, `artır`, 
 
 ## 7. Hata kurtarma
 Cümle sınırlarında senkronize: bir cümlede hata bulunursa sonraki `.`/`tamamdır.`'a kadar atlanır, böylece **bir çalıştırmada birden çok hata** raporlanır. Çökme/panik yok; fuzz testi Aşama 1 kabul ölçütü.
+
+## 8. Aşama 12E — Closure ve Yüksek Dereceli İş Kalıpları
+- **Tek satırlı closure:** `bir iş olarak PARAM_LISTESI alıp İFADE sonucunu veren iş`
+- **Kısa koleksiyon closure'ı:** `(PARAM_LISTESI alıp İFADE)` (gruplanmış koşul parantezinden depth-1 `alıp` ile ayrılır)
+- **Çok satırlı closure:** `[sabit|değişken] AD [artık] bir iş olarak PARAM_LISTESI alıp: ... tamamdır.`
+- **İsimli iş referansı:** `AD işi`
+- **İş türü notasyonu (kayıt alanı / closure parametresi):** `(T1, T2 -> R)` veya `(T1 -> yok)`
+- **Eager koleksiyon işlemleri:**
+  - `L'yi PRED ile süz, sonucu OUT olarak aklında tut.`
+  - `L'yi MAPPER ile dönüştür, sonucu OUT olarak aklında tut.`
+  - `L'yi INIT başlangıcıyla FOLDER ile katla, sonucu OUT olarak aklında tut.`
