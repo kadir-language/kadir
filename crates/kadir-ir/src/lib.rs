@@ -35,6 +35,10 @@ pub enum Ty {
     Record(u32),
     /// Opak durum (enum/ADT) tutamacı (`KadirDurum`).
     Enum(u32),
+    /// Birinci sınıf kapama / iş tutamacı (`KadirKapama`, RC yönetimli).
+    Func,
+    /// Gizli kapama ortam işaretçisi (ödünç alınmış ham `env_ptr`, RC yok).
+    EnvPtr,
 }
 
 impl Ty {
@@ -48,8 +52,16 @@ impl Ty {
                 | Ty::HttpResp
                 | Ty::Record(_)
                 | Ty::Enum(_)
+                | Ty::Func
         )
     }
+}
+
+/// Dolaylı çağrılar için IR fonksiyon imzası.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuncSig {
+    pub params: Vec<Ty>,
+    pub ret: Option<Ty>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -268,6 +280,32 @@ pub enum Inst {
         enum_val: Reg,
         field_idx: u32,
         field_ty: Ty,
+    },
+    /// Fonksiyon parametresini yazmaca yükler.
+    ParamGet {
+        dst: Reg,
+        idx: u32,
+    },
+    /// Yeni kapama nesnesi oluşturur (`KadirKapama`, yakalanan değerleri ödünç alır).
+    ClosureNew {
+        dst: Reg,
+        func_idx: u32,
+        capture_kinds: Vec<u8>,
+        captures: Vec<Reg>,
+    },
+    /// Kapama ortamından yakalanan değeri okur (`env_ptr` üzerinden).
+    ClosureEnvGet {
+        dst: Reg,
+        env: Reg,
+        index: u32,
+        ty: Ty,
+    },
+    /// Kapama veya birinci sınıf iş değeri üzerinden dolaylı çağrı.
+    CallIndirect {
+        dst: Option<Reg>,
+        callee: Reg,
+        sig: FuncSig,
+        args: Vec<Reg>,
     },
     DictNew {
         dst: Reg,
@@ -746,6 +784,7 @@ pub struct Func {
     pub name: String,
     pub params: Vec<Ty>,
     pub ret: Option<Ty>,
+    pub closure_env: Vec<Ty>,
     pub locals: Vec<Ty>,
     pub regs: Vec<Ty>,
     pub blocks: Vec<Block>,
@@ -773,6 +812,8 @@ impl fmt::Display for Ty {
             Ty::HttpResp => f.write_str("http_cevap"),
             Ty::Record(id) => write!(f, "kayıt({id})"),
             Ty::Enum(id) => write!(f, "durum({id})"),
+            Ty::Func => f.write_str("iş"),
+            Ty::EnvPtr => f.write_str("env_ptr"),
         }
     }
 }
@@ -1224,5 +1265,37 @@ fn fmt_inst(i: &Inst) -> String {
         GamePlaySound { sound } => format!("oyun_ses r{}", sound.0),
         GameStart => "oyun_başlat".to_string(),
         GameStop => "oyun_durdur".to_string(),
+        ParamGet { dst, idx } => format!("r{} = param_oku p{idx}", dst.0),
+        ClosureNew {
+            dst,
+            func_idx,
+            captures,
+            ..
+        } => {
+            let cs = captures
+                .iter()
+                .map(|r| format!("r{}", r.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("r{} = kapama_yeni f{func_idx} [{cs}]", dst.0)
+        }
+        ClosureEnvGet {
+            dst, env, index, ..
+        } => {
+            format!("r{} = kapama_ortam_oku r{}[{index}]", dst.0, env.0)
+        }
+        CallIndirect {
+            dst, callee, args, ..
+        } => {
+            let a = args
+                .iter()
+                .map(|r| format!("r{}", r.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            match dst {
+                Some(d) => format!("r{} = dolaylı_çağır r{}({a})", d.0, callee.0),
+                None => format!("dolaylı_çağır r{}({a})", callee.0),
+            }
+        }
     }
 }
