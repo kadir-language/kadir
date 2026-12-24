@@ -24,7 +24,7 @@ Kullanıcıya türler Türkçe adlarıyla görünür: "tam sayı", "ondalıklı 
 ## 4. Denetim aşamaları (sorumluluk ayrımı)
 1. **Çözümleme (resolver):** ek motoru + kapsam → her `Ad` bir `DeğişkenKimliği`ne bağlanır. Tanımsız/belirsiz adlar burada.
 2. **Tip denetimi:** her ifadeye tür; uyuşmazlık burada.
-3. **Akış denetimi:** kesin atanma (bir `olsun` dalında tanımlanıp dışarıda kullanılamaz), `geri ver` yolları, `döngüden çık` yalnız döngüde, ulaşılamayan kod uyarısı.
+3. **Akış denetimi:** kesin atanma (bir `olsun` dalında tanımlanıp dışarıda kullanılamaz), `geri ver` yolları, `döngüden çık` yalnız döngüde, `eşle` bloklarında eksiksiz durum (`exhaustiveness`) ve ulaşılamayan kol (`reachability`) denetimi, ulaşılamayan kod uyarısı.
 Çıktı: **Tipli AST (TAST)** — IR üretimi yalnızca TAST'ı tanır.
 
 ## 5. Hata davranışı
