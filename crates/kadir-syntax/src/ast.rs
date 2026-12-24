@@ -635,16 +635,18 @@ pub enum StmtKind {
     /// `oyunu başlat.` / `oyunu durdur.`
     GameStart,
     GameStop,
-    /// `AD diye bir tür tanımla: ... tamamdır.`
+    /// `AD[T, H] diye bir tür tanımla: ... tamamdır.`
     RecordDef {
         name: Ident,
+        type_params: Vec<Ident>,
         fields: Vec<RecordFieldDef>,
     },
-    /// `AD diye [bir | MODÜL kütüphanesindeki] TÜR oluştur: ... tamamdır.`
+    /// `AD diye [bir | MODÜL kütüphanesindeki] TÜR[T] oluştur: ... tamamdır.`
     RecordCreate {
         var: Ident,
         module: Option<Ident>,
         record_type: Ident,
+        type_args: Vec<TypeExpr>,
         fields: Vec<RecordFieldInit>,
     },
     /// `kadir'in [adresinin ...] alanı artık DEĞER olsun.`
@@ -664,9 +666,10 @@ pub enum StmtKind {
         kind: ExportKind,
         name: Ident,
     },
-    /// `durum AD: ... tamamdır.`
+    /// `durum AD[T, H]: ... tamamdır.`
     EnumDef {
         name: Ident,
+        type_params: Vec<Ident>,
         variants: Vec<EnumVariantDef>,
     },
     /// `AD, [MODÜL kütüphanesindeki] DURUM'un VARYANT durumunu oluştur[: ... tamamdır. | .]`
