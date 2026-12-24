@@ -297,7 +297,6 @@ tamamdır.
 - **Eksiksiz durum kontrolü (Exhaustiveness):** Derleyici Maranget desen matrisiyle `eşle` bloğunun tüm durumları ve iç içe varyantları kapsayıp kapsamadığını derleme zamanında denetler. Eksik durum varsa (`Renk::Mavi` gibi) eksik varyant adlarını Türkçe hata mesajıyla bildirir (`K0387`).
 - **Ulaşılamayan kollar (`K0386`):** `_` sonrasında gelen veya önceki kollar tarafından zaten kapsanan yinelemeli desenler derleme hatası verir.
 - **Kapsam ve bellek:** Her kol kendi izole kapsamına sahiptir; bağlanan değişkenler kol dışında erişilemez (`K0301`) ve dış değişkenleri gölgeleyemez (`K0304`). İncelenen ifade (`scrutinee`) yalnızca bir kez değerlendirilir ve COW değer semantiği korunur.
-- **Sonraki alt aşama:** Closure ve yüksek dereceli işler (12E) sonraki alt aşamada eklenecektir.
 
 ## 23. `Seçenek[T]` ve `Sonuç[T, H]` (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12D)
 ```kadir
@@ -325,11 +324,33 @@ tamamdır.
 - **`yok` Kuralı:** `yok` değeri genel bir boş referans olarak açılmamıştır (`x yok olsun.` reddedilir); isteğe bağlı değerler `Seçenek[T]` ile modellenir.
 - **Tür Çıkarımı ve Açık Tür Argümanı:** `Seçenek::Var(42)` gibi tek argümanlı kurucularda `T` çıkarılır; `Seçenek[tam sayı]::Yok` ve `Sonuç[tam sayı, metin]::Başarılı(100)` gibi durumlarda tür argümanları açık yazılır. `eşle` kollarında `Seçenek::Var(x)` / `Sonuç::Başarılı(d)` yazmak yeterlidir.
 
-## 24. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
+## 24. Closure'lar (Anonim İşler) ve Yüksek Dereceli İşler (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12E)
+```kadir
+topla diye bir iş oluştur: a ve b sayıları al.
+    a + b sonucunu geri ver.
+tamamdır.
+
+değişken çarpan 3 olsun.
+üç_katı bir iş olarak x tam sayı alıp x * çarpan sonucunu veren iş olsun.
+çarpan artık 99 olsun.
+
+üç_katı işini 4 ile yap, sonucu son1 olarak aklında tut.
+son1 de.   // 12 (yakalama anındaki değer korunur)
+
+sayılar [1, 2, 3, 4, 5] olsun.
+sayılar'ı (x alıp x 2'den büyük) ile süz, sonucu büyükler olarak aklında tut.
+büyükler'i (x alıp x * 10) ile dönüştür, sonucu onluklar olarak aklında tut.
+onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklında tut.
+```
+- **Söz dizimi:** Tek satırlı (`bir iş olarak ... alıp ... sonucunu veren iş`), kısa koleksiyon formu (`(x alıp ...)` / `(x tam sayı alıp ...)`), çok satırlı (`AD bir iş olarak ... alıp: ... tamamdır.`) ve isimli iş referansı (`AD işi`).
+- **Değerle yakalama:** Closure yalnızca tanımlandığı noktada görünür olan dış değişkenleri **değerle** yakalar; yakalanan değişken sonradan `artık` ile güncellense bile closure'ın kopyası değişmez. Closure içinden yakalanan değişken değiştirilemez (`K0395`). İsimli `diye bir iş oluştur:` gövdeleri izole kalır.
+- **Yüksek dereceli işler ve tür notasyonu:** İş değerleri parametre/dönüş olarak aktarılabilir (`(tam sayı, tam sayı -> tam sayı)`, dönüşsüz için `(tam sayı -> yok)`). `süz`, `dönüştür` ve `katla` eager çalışır ve girdi listesini değiştirmez. İş değerleri doğrudan yazdırılamaz (`K0394`) ve karşılaştırılamaz (`K0393`).
+
+## 25. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
 - **Harici paket kullanımı (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):**
   - Tireli paketler ve alt modüller tırnaklı yazılır ve `olarak` takma adı zorunludur: `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.`
   - Tire içermeyen tek adlı paketlerde takma ad isteğe bağlıdır: `matematik kütüphanesini kullan.` veya `matematik kütüphanesini mat olarak kullan.`
   - Tırnaksız tireli paket adları (`ornek-matematik kütüphanesini kullan.`) sözdizimi hatası (`K0301`) verir.
   - Doğrudan `kadir.toml` bağımlılığı olmayan geçişli paketler ve paketin `[moduller]` bölümünde açıkça bildirilmeyen alt modüller reddedilir.
   - `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI komutları Aşama 9G ile tamamlanmıştır (üretim deposu ve anahtarı henüz bulunmadığından çevrimiçi akışlar yerel HTTPS test deposuyla doğrulanmıştır; üretim bağlantısı kapalı tutulur).
-- **Diğer ertelenenler:** Closure'lar (12E) ile kullanıcı tanımlı genel türler (`durum[T]`, `tür[T]`, `iş[T]`) ve özellik/trait yapıları (12F) sonraki alt aşamalara bırakılmıştır (`Seçenek[T]` ve `Sonuç[T, H]` yerleşik parametrik ADT çekirdeği olarak 12D'de uygulanmıştır).
+- **Diğer ertelenenler:** Kullanıcı tanımlı genel türler (`durum[T]`, `tür[T]`, `iş[T]`) ve özellik/trait yapıları (12F) sonraki alt aşamaya bırakılmıştır (`Seçenek[T]` ve `Sonuç[T, H]` yerleşik parametrik ADT çekirdeği olarak 12D'de, closure ve yüksek dereceli işler 12E'de uygulanmıştır).
