@@ -56,3 +56,20 @@ tamamdır.
 ```
 
 Derleyici, **eksiksiz durum kontrolü (exhaustiveness)** ve **ulaşılabilirlik (reachability)** denetimini derleme zamanında yapar; eksik seçenekleri adıyla bildirir ve ulaşılamayan kolları reddeder. Her kol, deterministik RC + COW temizliğiyle izole bir kapsama sahiptir.
+
+## `Seçenek[T]` ve `Sonuç[T, H]`
+
+```kadir title="secenek_sonuc.ak"
+s1 Seçenek::Var(42) olsun.
+s2 Seçenek[tam sayı]::Yok olsun.
+r1 Sonuç[tam sayı, metin]::Başarılı(100) olsun.
+
+s1 eşle:
+    Seçenek::Var(x) =>
+        x de.
+    Seçenek::Yok =>
+        0 de.
+tamamdır.
+```
+
+`Seçenek[T]` (`Var`, `Yok`) ve `Sonuç[T, H]` (`Başarılı`, `Başarısız`) yerleşik parametrik `durum` türleri olarak somutlaştırılır ve `eşle` ile eksiksiz denetlenir.
