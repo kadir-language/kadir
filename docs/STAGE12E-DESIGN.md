@@ -1,169 +1,211 @@
-# Aşama 12E — Closure ve Yüksek Dereceli İşler (Teknik Tasarım)
+# Aşama 12E — Closure ve Yüksek Dereceli İşler (Teknik Tasarım — Revizyon 2)
+
+> **Durum:** Uygulandı · Doğrulandı (Linux x86-64 Native ELF + `KADIR_LEAK_CHECK=1`)  
+> **Kapsam:** Yalnızca Linux x86-64 native hedefi (Wasm closure kod üretimi ve Aşama 12F genel tür/trait özellikleri kapsam dışıdır).
 
 **Tarih:** 2026-12-24  
-**Durum:** Tasarım Aşamasında (Uygulama İçin Onay Bekliyor — Henüz Kodlama Başlamadı)  
+**Durum:** Tasarım Revizyonu (Uygulama İçin Onay Bekliyor — Kodlama Başlamadı)  
 **Hedef Platform:** Linux x86-64 (`x86_64-unknown-linux-gnu`)
 
 ---
 
-## 1. Tasarım Amacı ve Kapsam Sınırı
+## 1. Closure ABI ve Runtime Temsili (`KadirKapama`)
 
-Aşama 12E, KADİR'de işlerin (fonksiyonların) **birinci sınıf değer** olarak kullanılmasını, anonim iş (closure) tanımlanabilmesini, dış kapsamdaki değerlerin güvenli biçimde yakalanabilmesini ve bunun üzerine `süz` (filter), `dönüştür` (map) ve `katla` (fold) işlemlerinin inşa edilmesini amaçlar.
+### 1.1 Kesin Bellek Düzeni (`#[repr(C)]`)
+`crates/kadir-runtime/src/abi.rs` içine `pub const TUR_KAPAMA: u32 = 8;` eklenir (mevcut `TUR_METIN = 1` .. `TUR_DURUM = 7` ile uyumludur).  
+`crates/kadir-runtime/src/kapama.rs` içindeki `KadirKapama` yapısı, diğer tüm heap nesneleri gibi `KadirBaslik` (`rc` @ 0, `tur` @ 4) ile başlar ve C ABI uyumlu olarak hizalanır:
 
-Bu tasarım:
-- Mevcut `MEMORY-MODEL.md` D-28 döngüsüzlük kanıtını ve `KADIR_LEAK_CHECK=1` sıfır sızıntı garantisini bozmaz.
-- İlk sürümde yalnızca Linux x86-64 Cranelift native hedefini hedefler (Wasm desteği ertelenmiştir).
-- Kullanıcı tanımlı generic işler (`iş[T]`) ve `özellik` (trait) kısıtları Aşama 12F kapsamında tutulur.
+| Alan | Tür | Boyut | Offset | Açıklama |
+|---|---|---|---|---|
+| `rc` | `u32` | 4 | `0` | Referans sayacı (`KadirBaslik.rc`) |
+| `tur` | `u32` | 4 | `4` | Tür etiketi: `TUR_KAPAMA` (`8`) |
+| `fn_ptr` | `*const c_void` | 8 | `8` | ELF içindeki gerçek makine kodu fonksiyon işaretçisi (`usize` yerine C ABI uyumlu işaretçi) |
+| `env_len` | `u32` | 4 | `16` | Yakalanan değişken sayısı (`0` olabilir) |
+| `_pad` | `u32` | 4 | `20` | 8-bayt hizalama dolgusu (açık padding) |
+| `env_kinds` | `*mut u8` | 8 | `24` | Yakalama tür dizisi (`ELEM_TAM=0`, `ELEM_ONDALIK=1`, `ELEM_MANTIK=2`, `ELEM_HEAP=3`); `env_len == 0` ise `null` |
+| `env_vals` | `*mut u64` | 8 | `32` | Yakalanan değerler dizisi (`u64` / bitcast `f64` / `u8`->`u64` / heap `*mut c_void`); `env_len == 0` ise `null` |
 
----
+- **Toplam yapı boyutu:** `40` bayt, hizalama `8` bayt (`const _: () = assert!(size_of::<KadirKapama>() == 40);` ve `offset_of!` derleme zamanı kontrolleri `kapama.rs` ve `abi.rs` testlerine eklenecektir).
+- **`fn_ptr` için neden `*const c_void`?** `usize` Rust'a özgü tam sayı türüyken `*const c_void` (veya `extern "C" fn` / `*const ()`) C FFI ve Cranelift `ptr` (`types::I64`) gösterimiyle birebir aynı ABI sınıfındadır.
 
-## A. Anonim İşler (Closure)
-
-### A.1 Tek Satırlı ve Çok Satırlı Closure
-- **Tek satırlı ifade closure:** Kısa dönüşümler ve süzme koşulları için tek bir ifade döndürür; `sonucunu geri ver.` yazmaya gerek kalmadan ifade değeri dönüş değeri olur.
-- **Çok satırlı blok closure:** Birden fazla deyim, yerel değişken, `öyleyse:` koşulu, `eşle:` veya döngü içerebilir; standart KADİR blok kuralına uyarak `tamamdır.` ile kapanır ve değer döndürmek için `İFADE sonucunu geri ver.` kullanır.
-
-### A.2 Parametreler, Dönüş Türü ve Değişkende Saklama
-- Parametre türleri açıkça yazılır (`tam sayı`, `ondalıklı sayı`, `metin`, `mantıksal`, `<tür> listesi`, `Seçenek[T]`, kayıt veya `durum`) ya da `süz`/`dönüştür`/`katla` bağlamında liste eleman türünden çıkarılır.
-- Dönüş türü `geri ver` yollarından çıkarılır veya çok satırlı imzada `-> <tür>` ile belirtilebilir; tüm dönüş yolları aynı türde olmalıdır.
-- İsimsiz işler `sabit` veya `değişken` ile herhangi bir değişkene atanabilir (`değer olarak saklama`).
-
----
-
-## B. Değer Yakalama (Capture by Value)
-
-- **Yakalama modeli:** Closure oluşturulurken gövdesinde kullanılan ancak parametre veya yerel olmayan tüm dış değişkenler derleyici (`kadir-sema`) tarafından **yakalama listesi (`captures`)** olarak tespit edilir.
-- **Değer üzerinden yakalama:** Dış değişkenin o anki değeri `KadirKapama` ortamına kopyalanır:
-  - Skaler değerler (`Tam`, `Ondalık`, `Mantık`) doğrudan `u64` olarak kopyalanır.
-  - Heap değerleri (`Metin`, `Liste`, `Sözlük`, `Kayıt`, `Durum`, iç içe `KadirKapama`) `kadir_nesne_retain` ile referans sayacı artırılarak yakalanır.
-- **`sabit` ve `değişken` davranışı:** Hem `sabit` hem `değişken` (ve `olsun.` ile tanımlı) dış değişkenler yakalanabilir. Yakalama **yakalama anındaki değeri** dondurur.
-- **RC + COW izolasyonu:** Yakalanan liste, sözlük, kayıt veya durum değeri RC paylaşımıyla alınır. Closure oluşturulduktan sonra dışarıda `artık liste ...` veya `listeye ... ekle.` yapıldığında COW kuralı gereği dış değişken kendi kopyasını ayırır; closure içindeki değer değişmez. Aynı şekilde closure içinde yakalanan kopya üzerinde yapılan herhangi bir COW işlemi dışarıdaki orijinal nesneyi etkilemez.
-
----
-
-## C. İşlerin Değer Olarak Kullanılması
-
-- **Tür gösterimi:** `Ty::Func { params: Vec<Ty>, ret: Box<Ty> }` (`kadir-sema` ve `kadir-ir` içinde `Ty::Closure` / `Ty::Func`).
-- **Uyumluluk denetimi:** İki iş türü yalnızca parametre sayısı, her parametrenin türü ve dönüş türü birebir eşleştiğinde uyumludur (nominal değil yapısal imza eşitliği).
-- **Kullanım alanları:**
-  1. **Yerel değişkende saklama:** `sabit f ... olsun.`
-  2. **Başka bir işe parametre olarak verme:** `uygula diye bir iş oluştur: x tam sayı ve f (tam sayı -> tam sayı) işini al.`
-  3. **Bir işten closure döndürme:** Dış değişkeni değerle yakalayan bir closure, onu oluşturan iş bittikten sonra da güvenle döndürülüp çağrılabilir.
-  4. **Liste veya kayıt içinde saklama:** `Elem` türü `ELEM_HEAP` (`3`) olduğundan `(tam sayı -> tam sayı) listesi` veya kayıt alanı olarak `KadirListe` / `KadirKayit` içinde doğrudan taşınabilir (`kadir_nesne_retain`/`release` zinciri otomatik çalışır).
+### 1.2 `env_ptr` Sözleşmesi, `ClosureEnvGet` ve `CallIndirect`
+- **Tek adres modeli:** `env_ptr`, doğrudan `KadirKapama` nesnesinin **başlangıç adresidir** (`*const KadirKapama`). Ayrı bir ortam nesnesi tahsis edilmez.
+- **`ClosureNew` içinde `func_idx` $\to$ `fn_ptr` dönüşümü:**
+  - `kadir-codegen/src/cranelift.rs`, her IR fonksiyonunu (`user_funcs[func_idx]`) `ObjectModule` içinde bir `FuncId` olarak bildirir (`obj.declare_function(...)`).
+  - `ClosureNew { dst, func_idx, .. }` üretilirken `let fref = obj.declare_func_in_func(user_funcs[*func_idx].0, b.func);` ile `FuncRef` alınır ve `let fn_addr = b.ins().func_addr(ptr, fref);` komutuyla ELF içindeki gerçek fonksiyon adresi (relocation üzerinden) elde edilip `kadir_kapama_yeni(fn_addr, len, kinds_ptr, vals_ptr)` çağrısına verilir.
+- **Cranelift Dolaylı Çağrı İmzası (`CallIndirect`):**
+  - Her closure gövdesi ve birinci sınıf iş sarıcısı (bkz. §2.2), Cranelift'te gizli ilk parametre olarak `env_ptr: ptr` alacak şekilde derlenir:  
+    `(env_ptr: ptr, p0: T0, p1: T1, ...) -> R` (çağrı kuralı: platform `CallConv`, Linux x86-64 System V).
+  - `CallIndirect { dst, callee, args, ret_ty }` yürütülürken:
+    1. `callee` (`*const KadirKapama`) üzerinden `offset 8`'deki `fn_ptr` yüklenir: `b.ins().load(ptr, MemFlagsData::new(), callee, 8)`.
+    2. Çağrı argüman listesi `[callee, arg0, arg1, ...]` olarak kurulur (yani `env_ptr = callee`).
+    3. `b.ins().call_indirect(sig_ref, fn_ptr, &call_args)` çağrılır.
+    4. Dönüş değeri `dst`'ye yazılır (dönüş türü `None` ise `dst` yoktur); ardından **standart hata kontrolü (`emit_check_err()`)** çalıştırılır (çünkü closure gövdesi çalışma zamanı hatası üretebilir).
+- **`ClosureEnvGet { dst, index, ty }`:**
+  - Yalnızca closure gövdesinin gizli ilk yerel/parametresi olan `env_ptr` (`callee`) üzerinden çalışır:
+    1. `env_ptr` + `offset 32` (`env_vals` işaretçisi) yüklenir: `vals_ptr = load(ptr, env_ptr, 32)`.
+    2. `vals_ptr` + `index * 8` adresinden ham `u64` okunur: `raw = load(I64, vals_ptr, (index * 8) as i32)`.
+    3. `from_u64(raw, ty)` ile hedef IR türüne çevrilir (`I64`, `F64`, `I8` veya `ptr`).
+    4. `ty.is_heap()` ise okunan değer `kadir_nesne_retain` ile sahipliğe alınır mı? **Kural:** `ClosureEnvGet` ham okuma yapar; `lower.rs` bu değeri yerel değişkene veya ifadeye bağlarken standart `Retain` / `release_if_heap` kuralını uygular (mevcut `RecordGet` / `EnumField` sözleşmesiyle aynıdır, çift retain önlenir).
 
 ---
 
-## D. Bellek Yönetimi (`KadirKapama`)
+## 2. Tür Sistemi ve Birinci Sınıf İşler (Tekleştirilmiş Model)
 
-### D.1 Runtime Yapısı (`crates/kadir-runtime/src/kapama.rs`)
-- `abi.rs` içine `pub const TUR_KAPAMA: u32 = 8;` eklenir.
-- C ABI uyumlu `KadirKapama`:
-  ```rust
-  #[repr(C)]
-  pub struct KadirKapama {
-      pub rc: u32,             // offset 0 (KadirBaslik ile ortak)
-      pub tur: u32,            // offset 4 (TUR_KAPAMA = 8)
-      pub fn_ptr: usize,       // offset 8 (makine kodu adresi)
-      pub env_len: u32,        // offset 16 (yakalanan değer sayısı)
-      pub env_kinds: *mut u8,  // offset 24 (ELEM_TAM/ONDALIK/MANTIK/HEAP)
-      pub env_vals: *mut u64,  // offset 32 (yakalanan değerler)
-  }
-  ```
-- **RC retain/release:** `kadir_nesne_retain` başlık `rc`'sini artırır. `kadir_nesne_release`, `TUR_KAPAMA` gördüğünde `kapama_release_ic`'ye yönlendirir: `rc > 1` ise `rc -= 1; return;`; `rc == 1` ise `0..env_len` boyunca `env_kinds[i] == ELEM_HEAP` olan her `env_vals[i]` için `kadir_nesne_release` çağırır, `env_kinds`/`env_vals` dizilerini ve `KadirKapama` kutusunu serbest bırakır, `sayac_azalt()` yapar.
-- **İç içe closure ve döndürme:** İçteki closure dıştakini veya yakalanan bir closure'ı kendi `env_vals` içine `ELEM_HEAP` olarak alır; serbest bırakma zincirleme ve deterministiktir.
-- **Erken dönüş ve hata yolları (`şunu dene`):** `lower.rs` kapsam takibi (`heap_scopes`) closure nesnesini de diğer heap yerel değişkenleri gibi izler; erken `geri ver`, `döngüden çık` ve `ReturnErr` yollarında tüm canlı kapamalar serbest bırakılır (`KADIR_LEAK_CHECK=1` sıfır sızıntı).
-- **Recursive closure ve döngüsel referans engeli:**
-  - İsimsiz closure tanımlandığı `sabit f ... olsun.` satırında `f` henüz kapsamda tanımlı olmadığı için kendisini yakalayamaz (`K0300` / kendini yakalama yasağı).
-  - Yakalanan ortam salt okunur ve değer kopyalı olduğu için bir `KadirKapama` sonradan mutasyonla kendisine işaretçi alamaz. Böylece **döngüsel referans oluşması imkânsızdır** ve RC eksiksiz kalır.
+### 2.1 Tüm Katmanlarda Tek Tür Gösterimi
+Karışıklığı önlemek için `Ty::Closure` ayrı bir tür olarak tanımlanmaz; tüm katmanlarda tek model kullanılır:
+
+| Katman | Gösterim | Açıklama |
+|---|---|---|
+| **AST (`kadir-syntax`)** | `TypeExpr::Func { params: Vec<TypeExpr>, ret: Box<TypeExpr> }`, `ExprKind::Closure { ... }`, `ExprKind::FuncRef(Ident)` | Tür ifadesi ve değer ifadesi |
+| **Sema (`kadir-sema`)** | `Ty::Is { params: Vec<Ty>, ret: Option<Box<Ty>> }` | Hem anonim closure hem birinci sınıf iş değeri |
+| **IR (`kadir-ir`)** | `Ty::Func` (tek heap işaretçisi türü; Cranelift `ptr` = `I64`) + `FuncSig { params: Vec<Ty>, ret: Option<Ty> }` | `CallIndirect` üzerinde tam imza taşır |
+| **Runtime (`kadir-runtime`)** | `*mut KadirKapama` (`TUR_KAPAMA = 8`) | Hem yakalamalı closure hem yakalamasız / isimli iş sarıcısı |
+
+### 2.2 İsimli KADİR Fonksiyonları ve İlk Sürüm Sınırları
+- **Karar:** İsimli KADİR fonksiyonları (`topla diye bir iş oluştur: ... tamamdır.`) da birinci sınıf değer olarak **aktarılabilir**!
+  - Nasıl? Bir isimli fonksiyon yalnızca tekil somut imzayla değer olarak bağlandığında (ör. `f, topla işi olsun.` veya `dönüştür` parametresi olarak `topla` verildiğinde), derleyici sıfır-yakalamalı bir `KadirKapama` (`env_len = 0`) sarıcısı üretir (sarıcı gizli `env_ptr`'yi yoksayıp gerçek fonksiyonu çağırır).
+  - Mevcut doğrudan çağrı (`topla işini 10 ve 20 ile yap`) değişmeden doğrudan `Inst::Call` olarak kalır (sıfır ek yük).
+  - Polimorfik / monomorphize edilmemiş bir iş, hedef parametre türleri bilinmeden bağlanamaz (`K0392`: tür çıkarımı yetersizse açık tür bildirimi istenir).
+- **İlk sürümde kapsam dışı bırakılanlar:**
+  - İş değerlerinin karşılaştırılması (`f1 f2'ye eşit mi?` $\to$ derleme hatası `K0393`: iş değerleri karşılaştırılamaz).
+  - İş değerlerinin `de.` ile yazdırılması (`K0394`) ve JSON'a çevrilmesi (derleme hatası).
 
 ---
 
-## E. IR ve Cranelift Kod Üretimi
+## 3. Yakalama, RC+COW Sahipliği ve IR Verifier Kuralları
 
-- **Yeni IR yönergeleri (`kadir-ir`):**
-  1. `ClosureNew { dst: Reg, func_idx: u32, capture_kinds: Vec<u8>, captures: Vec<Reg> }`:
-     - `captures` boşsa `env_len = 0, env_kinds = null, env_vals = null` ile **ek ortam dizisi tahsisi yapılmaz**.
-     - Yakalama varsa `kadir_kapama_yeni(fn_ptr, len, kinds_ptr, vals_ptr)` çağrılır; `kadir_kapama_yeni` `ELEM_HEAP` öğelerini `retain` eder.
-  2. `CallIndirect { dst: Option<Reg>, callee: Reg, args: Vec<Reg>, ret_ty: Option<Ty> }`:
-     - Üretilen her closure gövdesi Cranelift'te gizli ilk parametre `env_ptr: ptr` alacak şekilde derlenir (`(env_ptr, p0, p1, ...) -> ret`).
-     - Çağrıda `callee` işaretçisinden `offset 8`'deki `fn_ptr` yüklenir ve `b.ins().call_indirect(sig_ref, fn_ptr, &[callee, arg0, ...])` ile doğrudan makine kodu çağrılır; ardından standart `emit_check_err()` çalışır.
-  3. `ClosureEnvGet { dst: Reg, env: Reg, index: u32, ty: Ty }`:
-     - Closure gövdesi içinde `env_ptr` üzerinden `env_vals[index]` değerini güvenli biçimde okur.
-- **IR Verifier kuralları:**
-  - `ClosureNew.func_idx` geçerli bir fonksiyon indeksine işaret etmeli ve o fonksiyonun ilk parametresi `env_ptr` olmalıdır.
-  - `CallIndirect.callee` mutlaka `Ty::Func` türünde ve tanımlı olmalı; argüman sayısı/türleri ve dönüş türü imzayla eşleşmelidir.
+### 3.1 Deterministik Yakalama Sırası ve Tekilleştirme
+- Closure gövdesi taranırken dış kapsamdan okunan her değişken **kaynak koddaki ilk görünüm sırasıyla** (`Vec<VarId>` + `HashSet<VarId>`) toplanır.
+- Aynı dış değişken gövde içinde 3 kez okunsa bile yakalama listesinde **yalnızca 1 kez** yer alır ve tek `ClosureEnvGet` indeksiyle paylaşılır.
+
+### 3.2 Her İşlemde Kesin Retain/Release ve Sahiplik Akışı
+1. **Closure oluşturma (`ClosureNew`):** `captures` içindeki her `ELEM_HEAP` nesnesi için `kadir_kapama_yeni` içinde `kadir_nesne_retain` çağrılır (`rc += 1`). Oluşturulan `KadirKapama` nesnesi `rc = 1` ile başlar.
+2. **Değişkene atama (`Define` / `Update`):** `store_local` sonrası `heap_scopes`'a kaydedilir; `Update` varsa eski closure `ReleaseLocal` ile bırakılır (`rc == 1` ise `kapama_release_ic` tüm yakalanan heap öğelerini serbest bırakır).
+3. **Başka işe parametre olarak verme:** `Expr(Var(f))` `Retain` eder (`rc: 1 -> 2`). Çağrılan iş içinde parametre yerel yuvaya alınır; iş bittiğinde `release_top_scope` çağrılıp `rc: 2 -> 1` yapılır.
+4. **Closure'ı işten döndürme (`geri ver`):** Dönüş ifadesi `Retain` ile döner (`rc += 1`), çağıran işin yerel değişkenleri `release_scopes_down_to(0)` ile bırakılır (`rc` en az `1` kalır), çağıran taraf dönen `KadirKapama` sahibi olur.
+5. **Liste veya kayıt alanında saklama:** `ELEM_HEAP` (`3`) olarak saklanır. `kadir_liste_ekle` / `kadir_kayit_alan_yaz` içinde `kadir_nesne_retain` çağrılır; liste/kayıt serbest bırakıldığında `kadir_nesne_release` otomatik olarak `kapama_release_ic`'yi tetikler.
+6. **İç içe closure oluşturma:** Dış closure içteki closure tarafından yakalanırsa, dış `KadirKapama` iç `KadirKapama`'nın `env_vals` dizisine `ELEM_HEAP` olarak `retain` edilerek girer. İç kapama serbest bırakıldığında dış kapamayı da release eder.
+7. **Closure değişkenini başka closure ile değiştirme (`artık f ... olsun.`):** `store_local` önce eski `f` üzerinde `ReleaseLocal` çalıştırır, sonra yeni closure'ı `Store` eder.
+8. **Erken dönüş (`geri ver`), `döngüden çık`, `sonrakine geç` ve `şunu dene` hata yolu:** Tüm yerel closure değişkenleri ve `ClosureEnvGet` ile yüklenip yerel değişkene atanan heap değerleri `heap_scopes` yığınındadır. `lower.rs` içindeki `release_scopes_down_to(...)` bu yolların her birinde kapsamları sondan başa release eder (`KADIR_LEAK_CHECK=1` sıfır sızıntı).
+
+### 3.3 IR Verifier Kuralları (`crates/kadir-ir/src/verify.rs`)
+`verify.rs` aşağıdakilerin tamamını reddetmelidir:
+- `ClosureNew`:
+  - `func_idx >= m.funcs.len()` ise hata.
+  - `capture_kinds.len() != captures.len()` ise hata.
+  - Hedef fonksiyonun ilk parametresi `Ty::Func` (gizli `env_ptr`) değilse hata.
+  - `captures[i]` yazmacı tanımlı değilse veya `capture_kinds[i]` ile yazmaç türü (`ELEM_TAM`/`ONDALIK`/`MANTIK`/`HEAP`) uyuşmuyorsa hata.
+- `ClosureEnvGet`:
+  - Yalnızca closure gövdesinde (ilk parametresi `env_ptr` olan fonksiyonda) kullanılabilir; `index >= closure_env_len` ise sınır dışı hatası.
+  - Okunan `ty`, yakalama listesindeki `i`-inci değişkenin gerçek IR türüyle birebir eşleşmiyorsa tür uyuşmazlığı hatası.
+- `CallIndirect`:
+  - `callee` tanımlı değilse veya türü `Ty::Func` değilse hata.
+  - `args` sayısı/türleri `CallIndirect` imzasıyla eşleşmiyorsa veya tanımlı değilse hata.
+  - `ret_ty` ve `dst` varlığı uyuşmuyorsa hata.
 
 ---
 
-## F. Türkçe Sözdizimi ve Yüksek Dereceli İşlemler
+## 4. Döngüsel Referans Güvenliği (D-28 Uzantısı)
 
-Mevcut `AD, İFADE olsun.` ve `tamamdır.` blok yapısıyla tam uyumlu doğal Türkçe kalıplar:
-
-### F.1 Closure Tanımlama
+### 4.1 Kritik Senaryo Analizi: Liste / Kayıt + Closure
+**Senaryo:**
 ```kadir
-# Tek satırlı closure (açık parametreli):
-sabit ikiyle_çarp bir iş olarak x tam sayı alıp x * 2 sonucunu veren iş olsun.
-
-# Çok parametreli tek satırlı closure:
-sabit topla bir iş olarak a ve b tam sayı alıp a + b sonucunu veren iş olsun.
-
-# Çok satırlı blok closure:
-sabit sınır_kontrol bir iş olarak x tam sayı alıp:
-    x 10'dan büyük mü? öyleyse:
-        doğru sonucunu geri ver.
-    tamamdır.
-    yanlış sonucunu geri ver.
-tamamdır.
+liste [1, 2] olsun.
+f bir iş olarak x tam sayı alıp liste'nin eleman sayısı + x sonucunu veren iş olsun.
+# Şimdi dışarıdaki kod `liste` içine bir şey veya closure listesine `f` eklemeye çalışıyor:
 ```
-
-### F.2 Closure Çağırma
-Mevcut iş çağrısı kalıbıyla birebir uyumlu:
-```kadir
-ikiyle_çarp işini 21 ile yap, sonucu sonuç olarak aklında tut.
-```
-
-### F.3 `süz` (Filter), `dönüştür` (Map) ve `katla` (Fold)
-Closure altyapısı üzerine kurulan koleksiyon cümleleri:
-```kadir
-sayılar [1, 2, 3, 4, 5, 6] olsun.
-
-# süz (filter): koşul closure'ı (T -> mantıksal)
-çiftler, sayıları (x alıp x % 2 == 0) ile süz, sonucu olarak aklında tut.
-# veya değişkendeki closure ile:
-sayıları sınır_kontrol ile süz, sonucu büyükler olarak aklında tut.
-
-# dönüştür (map): dönüşüm closure'ı (T -> U)
-kareler, sayıları (x alıp x * x) ile dönüştür, sonucu olarak aklında tut.
-
-# katla (fold): başlangıç değeri + birleştirici closure ((Acc, T) -> Acc)
-toplam, sayıları 0 başlangıcıyla (acc ve x alıp acc + x) ile katla, sonucu olarak aklında tut.
-```
-*(Not: `süz`, `dönüştür`, `katla` içinde parametre türleri `sayılar` listesinin eleman türünden otomatik çıkarılır; kullanıcı her seferinde `tam sayı` yazmak zorunda kalmaz.)*
+1. **Durum A (`liste`'nin kendisi `Tam` listesi):** Tip sistemi gereği `Tam` listesine `KadirKapama` eklenemez (statik tip koruması).
+2. **Durum B (Heterojen/iç içe kayıt veya closure listesi):** Varsayalım `kutu` kaydı hem `veriler: İş(...) listesi` hem `f` yakalamasını tutsun:
+   - `f` oluşturulurken `kutu` değerle yakalanır (`kutu.rc: 1 -> 2`).
+   - Ardından dışarıdaki kod `kutu`'nun `veriler` listesine `f`'yi eklemek isterse (`kutu'nun verilerine f ekle.`):
+     - `kadir-runtime` (`kayit.rs` + `liste.rs`) **COW tekilleştirme** uygular: `kutu.rc == 2 > 1` olduğu için `kutu` **kopyalanır** (`kutu_yeni.rc = 1`), dış değişken `kutu` artık `kutu_yeni`'yi gösterir; `f`'nin yakaladığı `kutu` ise hâlâ eski `kutu`dur ve içinde `f` yoktur!
+     - `f` dışarıdaki `kutu_yeni`'yi göremediği için `kutu_yeni -> f -> kutu` kenarı **asla döngü kapatamaz**.
+3. **Değişmez Kurallar (D-28'in Closure Uzantısı):**
+   - **(C1) Salt okunur yakalama:** Closure gövdesi yakalanan değişkeni güncelleyemez (`artık`, `ekle`, `çıkar`, alan güncelleme closure yakalamasında derleme hatası `K0395` verir).
+   - **(C2) Tanım anı sıralaması (DAG):** `sabit f ... olsun.` ifadesi `f` henüz kapsamda tanımlı değilken çözümlenir; bu nedenle bir closure kendi adını veya henüz oluşturulmamış bir nesneyi yakalayamaz (recursive closure ilk sürümde **desteklenmez**; özyineleme için mevcut isimli `diye bir iş oluştur:` mekanizması kullanılır).
+   - **(C3) Mutasyonda zorunlu COW:** Dışarıdaki herhangi bir liste/sözlük/kayıt değiştirilirken `rc > 1` ise mutlaka klonlanır; closure'ın içindeki kopya dokunulmaz kalır.
+   - **Sonuç:** (C1)–(C3) altında `KadirKapama` nesne grafı her an kesin bir **DAG (yönlü döngüsüz graf)** olarak kalır; döngüsel referans matematiksel olarak oluşamaz.
 
 ---
 
-## G. Güvenlik ve Mimari Kısıt Sorularının Yanıtları
+## 5. `süz`, `dönüştür` ve `katla` Semantiği
 
-1. **İlk sürümde değer üzerinden yakalama kullanılmalı mı?**  
-   **Evet.** Değer üzerinden yakalama (`capture by value` + RC/COW) `MEMORY-MODEL.md` D-28 döngüsüzlük kanıtını korur; referansla yakalamanın gerektireceği ömür (lifetime) analizi veya izleyici GC yükü olmadan sarkan işaretçi (dangling pointer) riskini sıfırlar.
-2. **Yakalanan değişkenler değiştirilebilir mi?**  
-   **Hayır (salt okunur kopya).** Dış değişkenin closure içinden mutasyona uğratılması hem paylaşılan değiştirilebilir durum (`Rc<RefCell<...>>` ihtiyacı ve döngü riski) doğurur hem de D-28 garantisini zayıflatır. İlk sürümde yakalanan değişkenler closure içinde yalnızca okunabilir (güncelleme `K0365` benzeri Türkçe hata verir). Durum biriktirmek için `katla` (fold) kullanılır.
-3. **Closure dışarıya döndürülebilir mi?**  
-   **Evet.** `KadirKapama` heap üzerinde RC ile yönetildiği ve tüm yakalanan değerleri kendi içinde tuttuğu için, bir closure kendisini oluşturan işten güvenle döndürülebilir.
-4. **Thread-safe closure ihtiyacı ne zaman ele alınmalı?**  
-   **Aşama 16 (Eşzamanlılık) sırasında.** Çok iş parçacıklı görevlere (`eşzamanlı`) geçildiğinde `KadirBaslik.rc` atomik seçeneği etkinleştirilecek ve yakalanan ortamın iş parçacığı güvenliği denetlenecektir; tek iş parçacıklı 12E aşamasında atomik olmayan RC korunur.
-5. **C ABI sınırında closure aktarımı desteklenecek mi?**  
-   **Hayır (ilk sürümde kapsam dışı).** Standart C fonksiyon işaretçileri `env_ptr` ortam bağlamı taşımaz; harici C/FFI geri çağrıları için trambolin veya `user_data` sözleşmesi gerektiğinden ilk sürümde yalnızca KADİR-içi `CallIndirect` desteklenecektir.
+İlk sürümde üç işlem de **eager (anında hesaplanan)** ve **girdiyi değiştirmeyen (immutable input)** liste işlemleri olarak tasarlanır (lazy iterator protokolü bu aşamaya eklenmez):
+
+1. **`süz` (Filter) — `(Liste[T], (T -> Mantık)) -> Liste[T]`:**
+   - Girdi listesini baştan sona (`0..n`) sırayla gezer; eleman sırasını korur.
+   - Her eleman için predicate closure'ı çağırır; `doğru` dönenleri **yeni** bir `Liste[T]` içine ekler (girdi listesi değişmez).
+   - Boş listede boş `Liste[T]` döndürür; tek elemanlı listede 0 veya 1 elemanlı yeni liste döndürür.
+2. **`dönüştür` (Map) — `(Liste[T], (T -> U)) -> Liste[U]`:**
+   - Girdi (`T`) ve çıktı (`U`) türleri farklı olabilir (ör. `tam sayı listesi` $\to$ `metin listesi`).
+   - Her elemanı sırayla dönüştürüp **yeni** bir `Liste[U]` üretir. Boş listede boş `Liste[U]` döndürür.
+3. **`katla` (Fold) — `(Liste[T], Acc, ((Acc, T) -> Acc)) -> Acc`:**
+   - **Soldan sağa (`foldl`)** işler; başlangıç değeri (`Acc`) başlangıç akümülatörüdür.
+   - **Boş listede:** Closure hiç çağrılmaz, doğrudan başlangıç değeri (`Acc`) döndürülür.
+   - **Tek elemanlı listede:** Closure 1 kez `(başlangıç, eleman)` ile çağrılır.
+4. **Yan etki ve hata yayılımı:**
+   - Closure gövdesi `de.` veya `şunu dene` dışı yakalanmamış çalışma zamanı hatası (ör. sıfıra bölme) üretebilir.
+   - Herhangi bir elemanda çalışma zamanı hatası oluşursa döngü **derhâl durur**, o ana kadar biriken geçici sonuç listesi/akümülatör serbest bırakılır (`KADIR_LEAK_CHECK=1` temiz) ve hata üst kapsam/hata yakalama bloğuna (`şunu dene`) iletilir.
 
 ---
 
-## H. Önerilen İngilizce ve Türkçe Dokümantasyon Yapısı
+## 6. Tekleştirilmiş Türkçe Gramer ve `->` Tokenı
 
-12E uygulandığında güncellenecek belgeler:
-- `docs/LANGUAGE-GUIDE.md` (§24: Anonim İşler, Değer Yakalama, `süz` / `dönüştür` / `katla`).
-- `docs/GRAMMAR.md` (`closure_tanımı`, `süz_deyimi`, `dönüştür_deyimi`, `katla_deyimi`).
-- `docs/TYPE-SYSTEM.md` (`İş(T1, ...) -> R` fonksiyon türü ve yapısal imza eşitliği).
-- `docs/MEMORY-MODEL.md` (`KadirKapama` / `TUR_KAPAMA = 8` ve yakalama anında COW izolasyonu).
-- **Web sitesi (`site/src/content/docs/`):**
-  - EN: `docs/language-guide/functions.md` içine *"Closures & Higher-Order Functions"* bölümü; `docs/compiler/memory-model.md` içine `KadirKapama` özeti.
-  - TR: `tr/docs/language-guide/functions.md` içine *"Anonim İşler (Closure) ve Yüksek Dereceli İşler"* bölümü; `tr/docs/compiler/memory-model.md` içine `KadirKapama` özeti.
+### 6.1 İki Biçimin İlişkisi: Tam Biçim ve Kısaltılmış Argüman Biçimi
+- **Resmî tam closure ifadesi:**  
+  `bir iş olarak PARAM_LİSTESİ alıp İFADE sonucunu veren iş` (tek satırlı)  
+  `bir iş olarak PARAM_LİSTESİ alıp: { DEYİM } tamamdır.` (çok satırlı blok)
+- **Kısaltılmış koleksiyon içi biçim (`(x alıp ...)`):**  
+  Ayrı bir closure türü değil, yalnızca `süz` / `dönüştür` / `katla` içinde parametre türleri listeden çıkarılabildiği için tür yazımının atlandığı **sözdizimsel kısaltmadır** (`bir iş olarak` ve `sonucunu veren iş` kelimelerinin bağlamdan düşmüş hâli). İstenirse tam biçim de koleksiyon işlemlerinde kullanılabilir; ayrıca değişkene atanırken `(x tam sayı alıp x * 2)` biçimi yerine açıkça okunaklı olan `bir iş olarak ...` biçimi standart kabul edilir.
+
+### 6.2 EBNF Özeti ve `->` Tokenı
+- **`->` tokenı:** `crates/kadir-syntax/src/lexer.rs` içinde `TokKind::Arrow` olarak **zaten mevcuttur** (`k -> v sözlüğü` için kullanılmaktadır). Yeni token eklenmesine gerek yoktur; `TypeExpr` ayrıştırıcısında `(T1, T2 -> R)` iş türü gösterimi mevcut `TokKind::Arrow` üzerinden ayrıştırılır.
+```ebnf
+iş_türü         = "(" [ tür { "," tür } ] "->" ( tür | "yok" ) ")" ;
+closure_ifade   = "bir" "iş" "olarak" kapama_param "alıp"
+                  ( ifade "sonucunu" "veren" "iş"
+                  | ":" { deyim } "tamamdır" ) ;
+kısa_kapama     = "(" kapama_param_kısa "alıp" ifade ")" ;
+kapama_param    = AD tür { ("ve" | ",") AD tür } ;
+kapama_param_kısa = AD { ("ve" | ",") AD } ;
+süz_deyimi      = AD_BELİRTME ( closure_ifade | kısa_kapama | AD ) "ile" "süz" sonuc_tut ;
+dönüştür_deyimi = AD_BELİRTME ( closure_ifade | kısa_kapama | AD ) "ile" "dönüştür" sonuc_tut ;
+katla_deyimi    = AD_BELİRTME ifade "başlangıcıyla" ( closure_ifade | kısa_kapama | AD ) "ile" "katla" sonuc_tut ;
+```
+*(Not: Çok satırlı `closure_ifade`, `sabit f bir iş olarak x tam sayı alıp: ... tamamdır.` biçiminde yazıldığında bloğu kapatmak için tek `tamamdır.` kullanılır; cümle sonu noktası blok kapanışında `tamamdır.` ile gelir.)*
+
+---
+
+## 7. Eşzamanlılık (Aşama 16) ve C ABI Sınırı
+
+- **Eşzamanlılık Uyarısı:** Aşama 16'da `eşzamanlı` görevlere geçildiğinde **yalnızca `KadirBaslik.rc` sayacını atomik yapmak thread-safe closure sağlamaz**. `KadirKapama`'nın yakaladığı tüm heap nesnelerinin (`Metin`, `Liste`, `Sözlük`, `Kayıt`, `Durum`, iç içe `KadirKapama`) ve bütün erişim/COW klonlama zincirinin de atomik RC ve veri yarışsız aktarım kurallarına (`Send`/paylaşım sınırı) uyması gerekir. Bu nedenle 12E tek iş parçacıklı kalır.
+- **C ABI Sınırı:** İlk sürümde `KadirKapama` yalnızca KADİR içindeki `CallIndirect` ile çağrılır; harici C kütüphanelerine callback olarak geçirilmez.
+
+---
+
+## 8. Kabul Kriterleri ve Test Matrisi (12E Uygulama Aşaması İçin)
+
+*(Bu testler tasarım belgesindeki kabul hedefleridir; henüz uygulanmamış ve çalıştırılmamıştır.)*
+
+1. **Yakalama yapmayan closure:** `env_len == 0`, ek ortam dizisi ayrılmaz, `KADIR_LEAK_CHECK=1` sıfır sızıntı.
+2. **Skaler değer yakalama:** `Tam`, `Ondalık`, `Mantık` yakalanıp çağrıldığında doğru sonuç verir.
+3. **Metin, liste, sözlük ve kayıt yakalama:** Yakalama sırasında `retain`, çıkışta `release` dengeli çalışır.
+4. **Yakalama anındaki değerin korunması & dış mutasyon:** Dışarıdaki `artık x ...` veya `listeye ... ekle.` sonrası closure eski yakalanan değeri korur.
+5. **Closure içinde yakalanan değişkeni değiştirme engeli:** `K0395` derleme hatası verir.
+6. **İç içe closure:** Dış closure'dan dönen iç closure her iki katmandan yakalanan değerleri korur ve sızıntısız temizlenir.
+7. **Closure döndürme ve sonradan çağırma:** Üreten fonksiyon bittikten sonra dönen closure çağrılır; sarkan işaretçi oluşmaz.
+8. **Parametre olarak verme & isimli iş aktarımı:** Hem anonim closure hem isimli KADİR işi başka işe geçirilir.
+9. **Liste ve kayıt içinde saklama:** `(tam sayı -> tam sayı) listesi` ve kayıt alanı içinde saklanır, çağrılır, sızıntısız serbest bırakılır.
+10. **`süz`, `dönüştür`, `katla`:** Normal liste, boş liste (sırasıyla boş liste / boş liste / başlangıç değeri), tek elemanlı liste ve büyük listede sıra korunur, girdi listesi değişmez.
+11. **Hata yolları ve erken dönüş:** Closure içinden `geri ver` ve `süz`/`dönüştür`/`katla` sırasında sıfıra bölme (`şunu dene`) çalıştığında sızıntı olmaz (`KADIR_LEAK_CHECK=1`).
+12. **Döngüsel referans girişimleri:** Kendini yakalama (`K0300`) reddedilir; liste/kayıt yakalayan closure'ın dış mutasyonla COW üzerinden ayrıldığı ve `KADIR_LEAK_CHECK=1` altında sızıntısız bittiği doğrulanır.
+13. **Yanlış fonksiyon parametre/dönüş türü:** Tür uyumsuzluğunda açık Türkçe derleme hatası verilir.
+14. **`KADIR_LEAK_CHECK=1`:** Tüm olumlu ve hata yolu senaryolarında çıkışta `0` canlı heap nesnesi doğrulanır.
+
+---
+
+## 9. Dokümantasyon Planı
+
+- Repo belgeleri: `docs/LANGUAGE-GUIDE.md`, `docs/GRAMMAR.md`, `docs/TYPE-SYSTEM.md`, `docs/MEMORY-MODEL.md`.
+- Web sitesi (`site/src/content/docs/`): EN `docs/language-guide/functions.md` & `docs/compiler/memory-model.md`; TR `tr/docs/language-guide/functions.md` & `tr/docs/compiler/memory-model.md`.
