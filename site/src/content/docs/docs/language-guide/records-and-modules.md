@@ -56,3 +56,20 @@ tamamdır.
 ```
 
 The compiler enforces **exhaustiveness** and **reachability** at compile time, reporting missing variants by name and rejecting unreachable arms. Each arm has an isolated lexical scope with deterministic RC + COW cleanup.
+
+## `Seçenek[T]` and `Sonuç[T, H]`
+
+```kadir title="secenek_sonuc.ak"
+s1 Seçenek::Var(42) olsun.
+s2 Seçenek[tam sayı]::Yok olsun.
+r1 Sonuç[tam sayı, metin]::Başarılı(100) olsun.
+
+s1 eşle:
+    Seçenek::Var(x) =>
+        x de.
+    Seçenek::Yok =>
+        0 de.
+tamamdır.
+```
+
+`Seçenek[T]` (`Var`, `Yok`) and `Sonuç[T, H]` (`Başarılı`, `Başarısız`) are monomorphized into concrete `durum` types and checked exhaustively by `eşle`.
