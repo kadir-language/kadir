@@ -9,8 +9,7 @@
 Python esnekliğinden **bilinçli vazgeçilenler:** bir değişkenin türü sonradan değişemez (`yaş 20 olsun. yaş "elli" olsun.` hata), listede karışık türler yok. Bu, "belirsizliği reddet" ilkesiyle de örtüşür. Esneklik gerekirse ileride `Değer` (birlik türü) ⏳.
 
 ## 2. Türler (0.1)
-`Tam` (i64) · `Ondalık` (f64, IEEE-754) · `Metin` (değişmez UTF-8) · `Mantık` · `Liste[T]` · `Sözlük[K,V]` · `Kayıt` (kullanıcı tanımlı) · `Durum` (kullanıcı tanımlı Enum / ADT, Aşama 12B) · `Boş` (yalnızca `yok`/değer dönmeyen iş) · `Hata`.
-Ayrıca ⏳ `Seçenek[T]` (12D), `Sonuç[T, H]` (12D).
+`Tam` (i64) · `Ondalık` (f64, IEEE-754) · `Metin` (değişmez UTF-8) · `Mantık` · `Liste[T]` · `Sözlük[K,V]` · `Kayıt` (kullanıcı tanımlı) · `Durum` (kullanıcı tanımlı Enum / ADT, 12B) · `Seçenek[T]` (12D) · `Sonuç[T, H]` (12D) · `Boş` (yalnızca `yok`/değer dönmeyen iş) · `Hata`.
 **Boş referans yok:** `yok` yalnızca `Boş` türünün değeridir; "değer olabilir ya da olmayabilir" durumu için `Seçenek` (⏳), bulunamayan arama için `0` sıra/`var mı?` kullanılır. (Milyar dolarlık hata.)
 Kullanıcıya türler Türkçe adlarıyla görünür: "tam sayı", "ondalıklı sayı", "metin", "doğru/yanlış değeri", "liste", "sözlük".
 
