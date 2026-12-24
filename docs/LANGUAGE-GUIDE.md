@@ -346,7 +346,7 @@ onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklın
 - **Değerle yakalama:** Closure yalnızca tanımlandığı noktada görünür olan dış değişkenleri **değerle** yakalar; yakalanan değişken sonradan `artık` ile güncellense bile closure'ın kopyası değişmez. Closure içinden yakalanan değişken değiştirilemez (`K0395`). İsimli `diye bir iş oluştur:` gövdeleri izole kalır.
 - **Yüksek dereceli işler ve tür notasyonu:** İş değerleri parametre/dönüş olarak aktarılabilir (`(tam sayı, tam sayı -> tam sayı)`, dönüşsüz için `(tam sayı -> yok)`). `süz`, `dönüştür` ve `katla` eager çalışır ve girdi listesini değiştirmez. İş değerleri doğrudan yazdırılamaz (`K0394`) ve karşılaştırılamaz (`K0393`).
 
-## 25. Kullanıcı Tanımlı Genel Türler (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12F-A)
+## 25. Kullanıcı Tanımlı Genel Türler ve Genel İşler (Aşama 12F-A ✅, 12F-B ✅)
 ```kadir
 Kutu[T] diye bir tür tanımla:
     değer T türünde olsun.
@@ -381,4 +381,8 @@ bl BağlıListe[tam sayı]::Dugum(10, BağlıListe[tam sayı]::ListeBos) olsun.
   - Tırnaksız tireli paket adları (`ornek-matematik kütüphanesini kullan.`) sözdizimi hatası (`K0301`) verir.
   - Doğrudan `kadir.toml` bağımlılığı olmayan geçişli paketler ve paketin `[moduller]` bölümünde açıkça bildirilmeyen alt modüller reddedilir.
   - `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI komutları Aşama 9G ile tamamlanmıştır (üretim deposu ve anahtarı henüz bulunmadığından çevrimiçi akışlar yerel HTTPS test deposuyla doğrulanmıştır; üretim bağlantısı kapalı tutulur).
-- **Diğer ertelenenler:** Genel işler (`iş[T]`, 12F-B), özellik/trait sistemi (12F-C) ve modüller arası tam generic dışa aktarım (12F-D) sonraki alt aşamalara bırakılmıştır (`tür[T]` ve `durum[T]` 12F-A'da uygulanmıştır).
+- **Genel işler (`iş[T]`, Aşama 12F-B ✅):**
+  - `kutula[T] diye bir iş oluştur: x T değeri al. ... tamamdır.` ve `çiftle[A, B]`, `kopyala_liste[T]`, `kutudan_seceneğe[T]` gibi genel işler argümanlardan otomatik tür çıkarımı veya açık tür argümanı (`bos_secenek[tam sayı] işini yap`) ile çalışır.
+  - Birinci sınıf genel iş değerleri (`kutula[tam sayı] işi` veya bağlamsal `kutula işi`) mevcut `KadirKapama` altyapısıyla `süz`/`dönüştür`/`katla` içinde ve closure parametresi olarak aktarılır.
+  - Çelişkili tür çıkarımı `K0390`, eksik çıkarım `K0389`, yanlış tür argümanı sayısı `K0388`, büyüyen özyinelemeli zincir ve derinlik sınırı `K0348` ile reddedilir.
+- **Diğer ertelenenler:** Özellik/trait sistemi (12F-C) ve modüller arası tam generic dışa aktarım (12F-D) sonraki alt aşamalara bırakılmıştır (`tür[T]`, `durum[T]` 12F-A'da; `iş[T]` 12F-B'de uygulanmıştır).
