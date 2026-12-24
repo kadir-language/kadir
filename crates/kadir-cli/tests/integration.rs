@@ -2402,3 +2402,205 @@ tamamdır.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok() {
+    let dir = std::env::temp_dir().join("kadir_12e_native_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ak = dir.join("kapama_test.ak");
+    let exe = dir.join("kapama_test");
+
+    std::fs::write(
+        &ak,
+        r#"
+topla diye bir iş oluştur: a ve b sayıları al.
+    a + b sonucunu geri ver.
+tamamdır.
+
+cift_mi diye bir iş oluştur: x sayıyı al.
+    x % 2 0'a eşit sonucunu geri ver.
+tamamdır.
+
+uygula diye bir iş oluştur: f ve değer değerleri al.
+    f işini değer ile yap, sonucu s olarak aklında tut.
+    s sonucunu geri ver.
+tamamdır.
+
+ekleyici_yap diye bir iş oluştur: taban sayıyı al.
+    bir iş olarak x tam sayı alıp x + taban sonucunu veren iş sonucunu geri ver.
+tamamdır.
+
+Kutu diye bir tür tanımla:
+    etiket metin türünde olsun.
+    değer tam sayı türünde olsun.
+tamamdır.
+
+durum Sonucum:
+    Dolu(değer: tam sayı)
+    BosHal
+tamamdır.
+
+değişken dış_sayı 10 olsun.
+kayıt_örnek diye bir Kutu oluştur:
+    etiket "kutu" olsun.
+    değer 5 olsun.
+tamamdır.
+durum_örnek Sonucum::Dolu(7) olsun.
+metin_örnek "selam" olsun.
+
+yakalayan bir iş olarak x tam sayı alıp:
+    durum_ek 0 olsun.
+    durum_örnek eşle:
+        Sonucum::Dolu(v) =>
+            durum_ek artık v olsun.
+        Sonucum::BosHal =>
+            durum_ek artık 0 olsun.
+    tamamdır.
+    dış_sayı + kayıt_örnek'in değeri + durum_ek + x sonucunu geri ver.
+tamamdır.
+
+dış_sayı artık 999 olsun.
+
+yakalayan işini 3 ile yap, sonucu y_sonuc olarak aklında tut.
+y_sonuc de.
+
+iki_katı (x tam sayı alıp x * 2) olsun.
+uygula işini iki_katı ve 9 ile yap, sonucu u_sonuc olarak aklında tut.
+u_sonuc de.
+
+ekleyici_yap işini 100 ile yap, sonucu ekle100 olarak aklında tut.
+ekle100 işini 23 ile yap, sonucu e_sonuc olarak aklında tut.
+e_sonuc de.
+
+sayılar [1, 2, 3, 4, 5, 6] olsun.
+sayılar'ı cift_mi işi ile süz, sonucu çiftler olarak aklında tut.
+çiftler'i (n alıp n * 10) ile dönüştür, sonucu onluklar olarak aklında tut.
+onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklında tut.
+toplam de.
+sayılar'ın eleman sayısı de.
+
+selamlayıcı bir iş olarak isim metin alıp:
+    "{metin_örnek} {isim}" de.
+tamamdır.
+selamlayıcı işini "Kadir" ile yap.
+
+f1 (x tam sayı alıp x + 1) olsun.
+f2 (x tam sayı alıp x + 2) olsun.
+kapanimlar [f1, f2] olsun.
+kopya kapanimlar olsun.
+kopya'ya (x tam sayı alıp x + 3) ekle.
+
+liste_calistir bir iş olarak x tam sayı alıp:
+    topla_adim 0 olsun.
+    i 1 olsun.
+    sınır kapanimlar'ın eleman sayısı olsun.
+    i sınır'dan küçük veya i sınır'a eşit olduğu sürece şunu yap:
+        fn_item kapanimlar[i] olsun.
+        fn_item işini x ile yap, sonucu r olarak aklında tut.
+        topla_adim artık topla_adim + r olsun.
+        i'yi 1 artır.
+    tamamdır.
+    topla_adim sonucunu geri ver.
+tamamdır.
+
+liste_calistir işini 10 ile yap, sonucu dag_sonuc olarak aklında tut.
+dag_sonuc de.
+kopya'nın eleman sayısı de.
+
+şunu dene:
+    sayılar'ı (x alıp 100 / (x - 2)) ile dönüştür, sonucu hatali olarak aklında tut.
+bir hata çıkarsa, hatayı sorun olarak aklında tut:
+    "yakalandı" de.
+tamamdır.
+"bitti" de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        out.trim(),
+        "25\n18\n123\n120\n6\nselam Kadir\n23\n3\nyakalandı\nbitti"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn asama12e_polimorfik_is_referansi_ve_derinlik_siniri() {
+    let dir = std::env::temp_dir().join("kadir_12e_poly_depth_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ak = dir.join("poly_depth.ak");
+    let exe = dir.join("poly_depth");
+
+    std::fs::write(
+        &ak,
+        r#"
+topla diye bir iş oluştur: a ve b sayıları al.
+    a + b sonucunu geri ver.
+tamamdır.
+
+ikili_yap diye bir iş oluştur: f, x ve y değerleri al.
+    f işini x ve y ile yap, sonucu s olarak aklında tut.
+    s sonucunu geri ver.
+tamamdır.
+
+tam_sayılar [1, 2, 3, 4] olsun.
+tam_sayılar'ı 0 başlangıcıyla topla işi ile katla, sonucu t_top olarak aklında tut.
+t_top de.
+
+ondalik_sayılar [1.5, 2.5, 3.0] olsun.
+ondalik_sayılar'ı 0.0 başlangıcıyla topla işi ile katla, sonucu o_top olarak aklında tut.
+o_top de.
+
+ikili_yap işini (x tam sayı ve y tam sayı alıp x * y) ve 6 ve 7 ile yap, sonucu carpim olarak aklında tut.
+carpim de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "10\n7,0\n42");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
