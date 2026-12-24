@@ -153,6 +153,7 @@ fn describe(t: &Token) -> String {
         TokKind::Plus => "`+`".into(),
         TokKind::Minus => "`-`".into(),
         TokKind::Arrow => "`->`".into(),
+        TokKind::FatArrow => "`=>`".into(),
         TokKind::Star => "`*`".into(),
         TokKind::Slash => "`/`".into(),
         TokKind::SlashSlash => "`//`".into(),
@@ -689,6 +690,26 @@ impl<'a> Parser<'a> {
                     err_var,
                     catch_body,
                 },
+                span: open_span.to(end_span),
+            });
+        }
+
+        // `İFADE eşle:`
+        if slice.len() >= 2 && is_kw(&slice[slice.len() - 1], "eşle") {
+            let scrutinee = match parse_value(&slice[..slice.len() - 1], open_span) {
+                Ok(v) => v,
+                Err(d) => {
+                    self.diags.push(d);
+                    self.pos = term + 1;
+                    self.skip_block_body();
+                    return None;
+                }
+            };
+            self.pos = term + 1;
+            let arms = self.parse_match_arms(open_span);
+            let end_span = self.expect_tamamdir(open_span);
+            return Some(Stmt {
+                kind: StmtKind::Match { scrutinee, arms },
                 span: open_span.to(end_span),
             });
         }
@@ -3669,6 +3690,94 @@ impl<'a> Parser<'a> {
         Some((var, module, enum_type, variant))
     }
 
+    fn find_fat_arrow_head(&self, from: usize) -> Option<usize> {
+        let mut depth = 0i32;
+        for (i, tok) in self.toks.iter().enumerate().skip(from) {
+            match &tok.kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                TokKind::FatArrow if depth == 0 => return Some(i),
+                TokKind::Dot | TokKind::Colon | TokKind::Question | TokKind::Eof if depth == 0 => {
+                    return None;
+                }
+                TokKind::Word(w) if depth == 0 && morph::ident_key(w) == "tamamdır" => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn parse_match_arms(&mut self, open_span: Span) -> Vec<MatchArm> {
+        let mut arms = Vec::new();
+        while !self.at_eof() {
+            if is_kw(self.peek(), "tamamdır") {
+                break;
+            }
+            let Some(arrow_idx) = self.find_fat_arrow_head(self.pos) else {
+                self.diags.push(perr(
+                    "K0299",
+                    self.peek().span,
+                    "`eşle:` bloğunda her kol `DESEN =>` ile başlamalıdır (ör. `Şekil::Nokta =>` veya `_ =>`).",
+                ));
+                self.skip_block_body();
+                break;
+            };
+            let pat_slice = &self.toks[self.pos..arrow_idx];
+            let pat_span = if pat_slice.is_empty() {
+                self.toks[arrow_idx].span
+            } else {
+                pat_slice[0].span.to(pat_slice[pat_slice.len() - 1].span)
+            };
+            let pattern = match parse_pattern(pat_slice, pat_span) {
+                Ok(p) => p,
+                Err(d) => {
+                    self.diags.push(d);
+                    self.pos = arrow_idx + 1;
+                    while !self.at_eof()
+                        && !is_kw(self.peek(), "tamamdır")
+                        && self.find_fat_arrow_head(self.pos).is_none()
+                    {
+                        self.pos += 1;
+                    }
+                    continue;
+                }
+            };
+            self.pos = arrow_idx + 1;
+            let mut body = Vec::new();
+            while !self.at_eof() && !is_kw(self.peek(), "tamamdır") {
+                if self.find_fat_arrow_head(self.pos).is_some() {
+                    break;
+                }
+                if let Some(s) = self.statement() {
+                    body.push(s);
+                }
+            }
+            if body.is_empty() {
+                self.diags.push(perr(
+                    "K0299",
+                    pat_span,
+                    "Eşleştirme kolunun gövdesi boş olamaz; `=>` sonrasında en az bir cümle yaz.",
+                ));
+            }
+            let end_sp = body.last().map(|s| s.span).unwrap_or(pat_span);
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span: pat_span.to(end_sp),
+            });
+        }
+        if arms.is_empty() {
+            self.diags.push(perr(
+                "K0299",
+                open_span,
+                "Bir `eşle:` bloğu en az bir eşleştirme kolu içermelidir.",
+            ));
+        }
+        arms
+    }
+
     fn parse_enum_def_variants(&mut self, open_span: Span) -> Vec<EnumVariantDef> {
         let mut variants = Vec::new();
         while !self.at_eof() {
@@ -5376,6 +5485,138 @@ fn number_expr(text: &str, span: Span, negative: bool) -> PResult<Expr> {
         ));
     }
     Ok(mk(ExprKind::Int(v as i64), span))
+}
+
+fn parse_pattern(slice: &[Token], span: Span) -> PResult<Pattern> {
+    if slice.is_empty() {
+        return Err(perr(
+            "K0299",
+            span,
+            "`=>` öncesinde bir desen bekliyordum (ör. `Şekil::Nokta` veya `_`).",
+        ));
+    }
+    if slice.len() == 1 {
+        if let TokKind::Word(w) = &slice[0].kind
+            && w == "_"
+        {
+            return Ok(Pattern {
+                kind: PatternKind::Wildcard,
+                span,
+            });
+        }
+        let id = parse_ident(&slice[0])?;
+        return Ok(Pattern {
+            kind: PatternKind::Bind(id),
+            span,
+        });
+    }
+
+    // `[MODÜL::]DURUM::VARYANT[(args)]`
+    let (module, enum_type, variant, rest) = if slice.len() >= 5
+        && matches!(slice[1].kind, TokKind::ColonColon)
+        && matches!(slice[3].kind, TokKind::ColonColon)
+    {
+        (
+            Some(parse_ident(&slice[0])?),
+            parse_ident(&slice[2])?,
+            parse_ident(&slice[4])?,
+            &slice[5..],
+        )
+    } else if slice.len() >= 3 && matches!(slice[1].kind, TokKind::ColonColon) {
+        (
+            None,
+            parse_ident(&slice[0])?,
+            parse_ident(&slice[2])?,
+            &slice[3..],
+        )
+    } else {
+        return Err(perr(
+            "K0299",
+            span,
+            "Geçersiz desen sözdizimi. Örnek: `Şekil::Daire(r)`, `Şekil::Nokta` veya `_`.",
+        ));
+    };
+
+    let args = if rest.is_empty() {
+        Vec::new()
+    } else if matches!(rest.first().map(|t| &t.kind), Some(TokKind::LParen))
+        && matches!(rest.last().map(|t| &t.kind), Some(TokKind::RParen))
+    {
+        let inner = &rest[1..rest.len() - 1];
+        if inner.is_empty() {
+            return Err(perr(
+                "K0299",
+                span,
+                "Parametresiz durum deseninde boş parantez `()` kullanma; doğrudan `Durum::Seçenek` yaz.",
+            ));
+        }
+        parse_pattern_args(inner)?
+    } else {
+        return Err(perr(
+            "K0299",
+            span,
+            "Durum deseninde parantezler dengeli olmalıdır.",
+        ));
+    };
+
+    Ok(Pattern {
+        kind: PatternKind::EnumVariant {
+            module,
+            enum_type,
+            variant,
+            args,
+        },
+        span,
+    })
+}
+
+fn parse_pattern_args(inner: &[Token]) -> PResult<Vec<MatchFieldPat>> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    for i in 0..=inner.len() {
+        let at_comma = i < inner.len() && depth == 0 && matches!(inner[i].kind, TokKind::Comma);
+        if i == inner.len() || at_comma {
+            let item = &inner[start..i];
+            if item.is_empty() {
+                let sp = if i < inner.len() {
+                    inner[i].span
+                } else {
+                    inner[inner.len() - 1].span
+                };
+                return Err(perr(
+                    "K0299",
+                    sp,
+                    "Desen argümanları arasında boş öğe olamaz.",
+                ));
+            }
+            let sp = item[0].span.to(item[item.len() - 1].span);
+            if item.len() >= 2 && matches!(item[1].kind, TokKind::Colon) {
+                let field_name = parse_ident(&item[0])?;
+                let pat = parse_pattern(&item[2..], sp)?;
+                out.push(MatchFieldPat {
+                    field_name: Some(field_name),
+                    pattern: pat,
+                    span: sp,
+                });
+            } else {
+                let pat = parse_pattern(item, sp)?;
+                out.push(MatchFieldPat {
+                    field_name: None,
+                    pattern: pat,
+                    span: sp,
+                });
+            }
+            start = i + 1;
+        } else {
+            match inner[i].kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn parse_ident(t: &Token) -> PResult<Ident> {
