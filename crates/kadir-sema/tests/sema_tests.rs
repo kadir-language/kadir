@@ -565,4 +565,41 @@ tamamdır.
         "s Seçenek::Var(1) olsun.\ns eşle:\n    Seçenek[metin]::Var(x) => x de.\n    Seçenek[metin]::Yok => \"y\" de.\ntamamdır.",
         "K0382",
     );
+
+    // Olumlu: iç içe parametrik türler (Seçenek[Seçenek[tam sayı]] ve Sonuç[Seçenek[tam sayı], metin])
+    let ic_ice_src = r#"
+ic1 Seçenek::Var(Seçenek::Var(99)) olsun.
+ic2 Seçenek[Seçenek[tam sayı]]::Var(Seçenek[tam sayı]::Yok) olsun.
+ic3 Seçenek[Seçenek[tam sayı]]::Yok olsun.
+
+ic1 eşle:
+    Seçenek::Var(Seçenek::Var(x)) =>
+        x de.
+    Seçenek::Var(Seçenek::Yok) =>
+        0 de.
+    Seçenek::Yok =>
+        -1 de.
+tamamdır.
+
+son1 Sonuç[Seçenek[tam sayı], metin]::Başarılı(Seçenek::Var(7)) olsun.
+son1 eşle:
+    Sonuç::Başarılı(Seçenek::Var(n)) =>
+        n de.
+    Sonuç::Başarılı(Seçenek::Yok) =>
+        0 de.
+    Sonuç::Başarısız(h) =>
+        h de.
+tamamdır.
+"#;
+    let ic_sm = SourceMap::new("<test>", ic_ice_src.to_string());
+    let ic_p = kadir_syntax::parse(&ic_sm.text);
+    assert!(ic_p.diagnostics.is_empty(), "{:?}", ic_p.diagnostics);
+    let ic_c = kadir_sema::check(&ic_p.program, &ic_sm);
+    assert!(!ic_c.has_errors(), "{:?}", ic_c.diagnostics);
+
+    // Olumsuz: iç içe parametrik türde eksik durum (Seçenek::Var(Seçenek::Yok) eksik)
+    sema_err(
+        "ic Seçenek::Var(Seçenek::Var(1)) olsun.\nic eşle:\n    Seçenek::Var(Seçenek::Var(x)) => x de.\n    Seçenek::Yok => 0 de.\ntamamdır.",
+        "K0387",
+    );
 }
