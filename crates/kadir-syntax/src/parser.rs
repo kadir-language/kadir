@@ -760,12 +760,15 @@ impl<'a> Parser<'a> {
             });
         }
 
-        // `durum AD [tanımla]: ... tamamdır.`
-        if (slice.len() == 2 || (slice.len() == 3 && is_kw(&slice[2], "tanımla")))
-            && is_kw(&slice[0], "durum")
-        {
-            let name = match parse_ident(&slice[1]) {
-                Ok(id) => id,
+        // `durum AD[T, H] [tanımla]: ... tamamdır.`
+        if slice.len() >= 2 && is_kw(&slice[0], "durum") {
+            let name_slice = if slice.len() >= 3 && is_kw(&slice[slice.len() - 1], "tanımla") {
+                &slice[1..slice.len() - 1]
+            } else {
+                &slice[1..]
+            };
+            let (name, type_params) = match parse_ident_with_type_params(name_slice, open_span) {
+                Ok(v) => v,
                 Err(d) => {
                     self.diags.push(d);
                     self.pos = term + 1;
@@ -777,7 +780,11 @@ impl<'a> Parser<'a> {
             let variants = self.parse_enum_def_variants(open_span);
             let end_span = self.expect_tamamdir(open_span);
             return Some(Stmt {
-                kind: StmtKind::EnumDef { name, variants },
+                kind: StmtKind::EnumDef {
+                    name,
+                    type_params,
+                    variants,
+                },
                 span: open_span.to(end_span),
             });
         }
@@ -799,37 +806,42 @@ impl<'a> Parser<'a> {
             });
         }
 
-        // `AD diye bir tür tanımla:`
-        if slice.len() == 5
-            && is_kw(&slice[1], "diye")
-            && is_kw(&slice[2], "bir")
-            && is_kw(&slice[3], "tür")
-            && is_kw(&slice[4], "tanımla")
+        // `AD[T, H] diye bir tür tanımla:`
+        if slice.len() >= 5
+            && is_kw(&slice[slice.len() - 4], "diye")
+            && is_kw(&slice[slice.len() - 3], "bir")
+            && is_kw(&slice[slice.len() - 2], "tür")
+            && is_kw(&slice[slice.len() - 1], "tanımla")
         {
-            let name = match parse_ident(&slice[0]) {
-                Ok(id) => id,
-                Err(d) => {
-                    self.diags.push(d);
-                    self.pos = term + 1;
-                    self.skip_block_body();
-                    return None;
-                }
-            };
+            let (name, type_params) =
+                match parse_ident_with_type_params(&slice[..slice.len() - 4], open_span) {
+                    Ok(v) => v,
+                    Err(d) => {
+                        self.diags.push(d);
+                        self.pos = term + 1;
+                        self.skip_block_body();
+                        return None;
+                    }
+                };
             self.pos = term + 1;
             let fields = self.parse_record_def_fields(open_span);
             let end_span = self.expect_tamamdir(open_span);
             return Some(Stmt {
-                kind: StmtKind::RecordDef { name, fields },
+                kind: StmtKind::RecordDef {
+                    name,
+                    type_params,
+                    fields,
+                },
                 span: open_span.to(end_span),
             });
         }
 
-        // `AD diye [bir | MODÜL kütüphanesindeki] TÜR oluştur:`
+        // `AD diye [bir | MODÜL kütüphanesindeki] TÜR[args] oluştur:`
         if slice.len() >= 5
             && is_kw(&slice[1], "diye")
             && is_kw(&slice[slice.len() - 1], "oluştur")
             && (is_kw(&slice[2], "bir")
-                || (slice.len() == 6 && is_kw(&slice[3], "kütüphanesindeki")))
+                || (slice.len() >= 6 && is_kw(&slice[3], "kütüphanesindeki")))
             && !is_kw(&slice[slice.len() - 2], "iş")
             && !is_kw(&slice[slice.len() - 2], "durumunu")
             && !is_kw(&slice[slice.len() - 2], "durumu")
@@ -843,9 +855,9 @@ impl<'a> Parser<'a> {
                     return None;
                 }
             };
-            let (module, record_type) = if is_kw(&slice[2], "bir") && slice.len() == 5 {
-                match parse_ident(&slice[3]) {
-                    Ok(rt) => (None, rt),
+            let (module, record_type, type_args) = if is_kw(&slice[2], "bir") {
+                match parse_type_name_and_args(&slice[3..slice.len() - 1], open_span) {
+                    Ok((rt, ta)) => (None, rt, ta),
                     Err(d) => {
                         self.diags.push(d);
                         self.pos = term + 1;
@@ -853,9 +865,12 @@ impl<'a> Parser<'a> {
                         return None;
                     }
                 }
-            } else if slice.len() == 6 && is_kw(&slice[3], "kütüphanesindeki") {
-                match (parse_ident(&slice[2]), parse_ident(&slice[4])) {
-                    (Ok(m), Ok(rt)) => (Some(m), rt),
+            } else if slice.len() >= 6 && is_kw(&slice[3], "kütüphanesindeki") {
+                match (
+                    parse_ident(&slice[2]),
+                    parse_type_name_and_args(&slice[4..slice.len() - 1], open_span),
+                ) {
+                    (Ok(m), Ok((rt, ta))) => (Some(m), rt, ta),
                     (Err(d), _) | (_, Err(d)) => {
                         self.diags.push(d);
                         self.pos = term + 1;
@@ -881,6 +896,7 @@ impl<'a> Parser<'a> {
                     var,
                     module,
                     record_type,
+                    type_args,
                     fields,
                 },
                 span: open_span.to(end_span),
@@ -6285,6 +6301,64 @@ fn parse_type_arg_list(inner: &[Token], span: Span) -> PResult<Vec<TypeExpr>> {
         }
     }
     Ok(out)
+}
+
+fn parse_ident_with_type_params(toks: &[Token], span: Span) -> PResult<(Ident, Vec<Ident>)> {
+    if toks.len() == 1 {
+        return Ok((parse_ident(&toks[0])?, Vec::new()));
+    }
+    if toks.len() >= 4
+        && matches!(toks[1].kind, TokKind::LBracket)
+        && matches!(toks[toks.len() - 1].kind, TokKind::RBracket)
+    {
+        let name = parse_ident(&toks[0])?;
+        let inner = &toks[2..toks.len() - 1];
+        let mut params = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for chunk in inner.split(|t| matches!(t.kind, TokKind::Comma)) {
+            if chunk.len() != 1 {
+                return Err(perr(
+                    "K0297",
+                    span,
+                    "Tür parametresi listesi `[T]` veya `[T, H]` biçiminde olmalıdır.",
+                ));
+            }
+            let p = parse_ident(&chunk[0])?;
+            if !seen.insert(p.key.clone()) {
+                return Err(perr(
+                    "K0261",
+                    p.span,
+                    format!("`{}` tür parametresi birden fazla kez yazılmış.", p.text),
+                ));
+            }
+            params.push(p);
+        }
+        return Ok((name, params));
+    }
+    Err(perr(
+        "K0297",
+        span,
+        "Tür adı `Ad` veya `Ad[T]` biçiminde olmalıdır.",
+    ))
+}
+
+fn parse_type_name_and_args(toks: &[Token], span: Span) -> PResult<(Ident, Vec<TypeExpr>)> {
+    if toks.len() == 1 {
+        return Ok((parse_ident(&toks[0])?, Vec::new()));
+    }
+    if toks.len() >= 4
+        && matches!(toks[1].kind, TokKind::LBracket)
+        && matches!(toks[toks.len() - 1].kind, TokKind::RBracket)
+    {
+        let name = parse_ident(&toks[0])?;
+        let args = parse_type_arg_list(&toks[2..toks.len() - 1], span)?;
+        return Ok((name, args));
+    }
+    Err(perr(
+        "K0298",
+        span,
+        "Tür adı `Kutu` veya `Kutu[tam sayı]` biçiminde olmalıdır.",
+    ))
 }
 
 fn parse_type_expr(toks: &[Token], span: Span) -> PResult<TypeExpr> {
