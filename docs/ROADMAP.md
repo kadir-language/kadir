@@ -71,7 +71,8 @@ Her aşama: **derle + birim + entegrasyon + native örnek + negatif test + rapor
   - **12B ✅ TAMAMLANDI:** `durum` (Enum / ADT) tanımı, oluşturma, eşitlik ve `KadirDurum` RC+COW runtime.
   - **12C ✅ TAMAMLANDI:** `eşle` desen eşleme, Maranget eksiksiz durum (`exhaustiveness`) ve ulaşılamayan kol denetimi, karar ağacı IR indirgemesi.
   - **12D ✅ TAMAMLANDI:** `Seçenek[T]` ve `Sonuç[T, H]` parametrik ADT çekirdeği ve monomorphization.
-  - **12E–12F ⏳ Sıradaki:** Closure (12E), Generic & Özellik (12F).
+  - **12E ✅ TAMAMLANDI:** Closure'lar (tek satırlı, kısa, çok satırlı), `AD işi` birinci sınıf aktarımı, `KadirKapama` (`TUR_KAPAMA = 8`), `Ty::Func`/`Ty::EnvPtr`, `CallIndirect` ve eager `süz`/`dönüştür`/`katla`.
+  - **12F ⏳ Sıradaki:** Kullanıcı tanımlı generic türler (`durum[T]`, `tür[T]`, `iş[T]`) ve özellik/trait sistemi (tasarım ve onay bekliyor).
 - **Aşama 13–20 ⏳ Planlandı:** Standart kütüphane genişletmesi (13), LSP & VS Code (14), `kadir test` & biçimlendirici (15), eşzamanlılık (16), IR optimizasyonu & kıyas (17), paket yayınlama & yerel yol (18), gerçek proje testleri (19), diğer platformlar & Wasm genişletmesi (20).
 
 ## Risk kaydı (en yüksekten)
