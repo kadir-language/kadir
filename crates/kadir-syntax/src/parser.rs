@@ -903,28 +903,34 @@ impl<'a> Parser<'a> {
             });
         }
 
-        // `AD diye bir iş oluştur:`
-        if slice.len() == 5
-            && is_kw(&slice[1], "diye")
-            && is_kw(&slice[2], "bir")
-            && is_kw(&slice[3], "iş")
-            && is_kw(&slice[4], "oluştur")
+        // `AD[T, H] diye bir iş oluştur:`
+        if slice.len() >= 5
+            && is_kw(&slice[slice.len() - 4], "diye")
+            && is_kw(&slice[slice.len() - 3], "bir")
+            && is_kw(&slice[slice.len() - 2], "iş")
+            && is_kw(&slice[slice.len() - 1], "oluştur")
         {
-            let name = match parse_ident(&slice[0]) {
-                Ok(id) => id,
-                Err(d) => {
-                    self.diags.push(d);
-                    self.pos = term + 1;
-                    self.skip_block_body();
-                    return None;
-                }
-            };
+            let (name, type_params) =
+                match parse_ident_with_type_params(&slice[..slice.len() - 4], open_span) {
+                    Ok(v) => v,
+                    Err(d) => {
+                        self.diags.push(d);
+                        self.pos = term + 1;
+                        self.skip_block_body();
+                        return None;
+                    }
+                };
             self.pos = term + 1;
             let params = self.try_parse_params();
             let body = self.block();
             let end_span = self.expect_tamamdir(open_span);
             return Some(Stmt {
-                kind: StmtKind::FuncDef { name, params, body },
+                kind: StmtKind::FuncDef {
+                    name,
+                    type_params,
+                    params,
+                    body,
+                },
                 span: open_span.to(end_span),
             });
         }
@@ -1001,7 +1007,7 @@ impl<'a> Parser<'a> {
     }
 
     /// İş gövdesinin başında `... al.` parametre bildirimi varsa okur.
-    fn try_parse_params(&mut self) -> Vec<Ident> {
+    fn try_parse_params(&mut self) -> Vec<FuncParam> {
         let Some(term) = self.find_terminator(self.pos) else {
             return Vec::new();
         };
@@ -1022,8 +1028,98 @@ impl<'a> Parser<'a> {
             ));
             return Vec::new();
         }
+        let body_toks = &slice[..slice.len() - 1];
+        // Parantez/köşeli parantez derinliği 0'daki `ve` veya `,` ile böl
+        let mut chunks: Vec<&[Token]> = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0usize;
+        for (i, tok) in body_toks.iter().enumerate() {
+            match tok.kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                _ if depth == 0 && (is_kw(tok, "ve") || matches!(tok.kind, TokKind::Comma)) => {
+                    chunks.push(&body_toks[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        chunks.push(&body_toks[start..]);
+
+        // Türlü parametre biçimi mi? (ör. `x T değeri`, `girdi T listesi`, `f (T -> U) değeri`)
+        let is_typed = chunks.len() > 1 && chunks.iter().all(|c| c.len() >= 2)
+            || (chunks.len() == 1 && chunks[0].len() >= 3);
+        let hint_k = key_of(&slice[slice.len() - 2]).unwrap_or_default();
+        let is_hint_tok = matches!(
+            hint_k.as_str(),
+            "sayıyı"
+                | "değeri"
+                | "metni"
+                | "listeyi"
+                | "sözlüğü"
+                | "öğeyi"
+                | "işini"
+                | "sayıları"
+                | "değerleri"
+                | "metinleri"
+                | "listeleri"
+                | "sözlükleri"
+                | "öğeleri"
+                | "işleri"
+        );
+        // Eğer eski türsüz kalıp ise (`a ve b sayıları al.` veya `x sayıyı al.`) eski yolu kullan
+        let looks_untyped = is_hint_tok
+            && chunks.last().is_some_and(|c| c.len() == 2)
+            && chunks[..chunks.len() - 1].iter().all(|c| c.len() == 1);
+
+        if is_typed && !looks_untyped {
+            let mut params = Vec::new();
+            for ch in chunks {
+                if ch.len() < 2 {
+                    self.diags.push(perr(
+                        "K0260",
+                        ch.first().map(|t| t.span).unwrap_or(slice[0].span),
+                        "Türlü parametrede ad ve tür belirtmelisin (ör. `x T değeri al.`).",
+                    ));
+                    continue;
+                }
+                let Ok(name) = parse_ident(&ch[0]) else {
+                    if let Err(d) = parse_ident(&ch[0]) {
+                        self.diags.push(d);
+                    }
+                    continue;
+                };
+                if params.iter().any(|p: &FuncParam| p.name.key == name.key) {
+                    self.diags.push(perr(
+                        "K0261",
+                        name.span,
+                        format!("`{}` parametresi birden fazla kez yazılmış.", name.text),
+                    ));
+                    continue;
+                }
+                let last_ch_k = key_of(&ch[ch.len() - 1]).unwrap_or_default();
+                let type_slice = if ch.len() >= 3
+                    && matches!(
+                        last_ch_k.as_str(),
+                        "değeri" | "sayıyı" | "metni" | "işini" | "öğeyi"
+                    ) {
+                    &ch[1..ch.len() - 1]
+                } else {
+                    &ch[1..]
+                };
+                let sp = type_slice
+                    .first()
+                    .and_then(|f| type_slice.last().map(|l| f.span.to(l.span)))
+                    .unwrap_or(name.span);
+                match parse_type_expr(type_slice, sp) {
+                    Ok(ty) => params.push(FuncParam { name, ty: Some(ty) }),
+                    Err(d) => self.diags.push(d),
+                }
+            }
+            return params;
+        }
+
         let hint_tok = &slice[slice.len() - 2];
-        let hint_k = key_of(hint_tok).unwrap_or_default();
         let is_singular = matches!(
             hint_k.as_str(),
             "sayıyı" | "değeri" | "metni" | "listeyi" | "sözlüğü" | "öğeyi"
@@ -1047,14 +1143,14 @@ impl<'a> Parser<'a> {
             if expect_name {
                 match parse_ident(t) {
                     Ok(id) => {
-                        if params.iter().any(|p: &Ident| p.key == id.key) {
+                        if params.iter().any(|p: &FuncParam| p.name.key == id.key) {
                             self.diags.push(perr(
                                 "K0261",
                                 id.span,
                                 format!("`{}` parametresi birden fazla kez yazılmış.", id.text),
                             ));
                         } else {
-                            params.push(id);
+                            params.push(FuncParam { name: id, ty: None });
                         }
                     }
                     Err(d) => self.diags.push(d),
@@ -2093,17 +2189,8 @@ impl<'a> Parser<'a> {
             {
                 return self.dir_list_statement(first, last, span);
             }
-            // `[MODÜL kütüphanesindeki] AD işini ... yap, sonucu X olarak aklında tut.` vs `... diye sor, cevabı X ... tut.`
-            if self.toks[first..=last]
-                .get(1)
-                .is_some_and(|t| is_kw(t, "işini"))
-                || (self.toks[first..=last]
-                    .get(1)
-                    .is_some_and(|t| is_kw(t, "kütüphanesindeki"))
-                    && self.toks[first..=last]
-                        .get(3)
-                        .is_some_and(|t| is_kw(t, "işini")))
-            {
+            // `[MODÜL kütüphanesindeki] AD[T] işini ... yap, sonucu X olarak aklında tut.` vs `... diye sor, cevabı X ... tut.`
+            if has_isini_func_call(&self.toks[first..=last]).is_some() {
                 return self.func_call_statement(first, last, span);
             }
             return self.ask_statement(first, last, span);
@@ -2133,16 +2220,7 @@ impl<'a> Parser<'a> {
             });
         }
         if is_kw(last_tok, "yap") {
-            if self.toks[first..=last]
-                .get(1)
-                .is_some_and(|t| is_kw(t, "işini"))
-                || (self.toks[first..=last]
-                    .get(1)
-                    .is_some_and(|t| is_kw(t, "kütüphanesindeki"))
-                    && self.toks[first..=last]
-                        .get(3)
-                        .is_some_and(|t| is_kw(t, "işini")))
-            {
+            if has_isini_func_call(&self.toks[first..=last]).is_some() {
                 return self.func_call_statement(first, last, span);
             }
             if self.toks[first..=last].iter().any(|t| is_kw(t, "adını")) {
@@ -3093,16 +3171,17 @@ impl<'a> Parser<'a> {
 
     fn func_call_statement(&self, first: usize, last: usize, span: Span) -> PResult<Stmt> {
         let slice = &self.toks[first..=last];
-        let (module, name, arg_start) =
+        let isini_pos = has_isini_func_call(slice)
+            .ok_or_else(|| perr("K0262", span, "İş çağrısında `işini` sözcüğü eksik."))?;
+        let (module, name, type_args) =
             if slice.get(1).is_some_and(|t| is_kw(t, "kütüphanesindeki")) {
-                (
-                    Some(parse_ident(&slice[0])?),
-                    parse_ident(&slice[2])?,
-                    4usize,
-                )
+                let (n, ta) = parse_type_name_and_args(&slice[2..isini_pos], span)?;
+                (Some(parse_ident(&slice[0])?), n, ta)
             } else {
-                (None, parse_ident(&slice[0])?, 2usize)
+                let (n, ta) = parse_type_name_and_args(&slice[..isini_pos], span)?;
+                (None, n, ta)
             };
+        let arg_start = isini_pos + 1;
         // `[MODÜL kütüphanesindeki] AD işini [A1 ve A2 ile] yap[, sonucu X olarak aklında tut]`
         let Some(yap_pos) = slice.iter().position(|t| is_kw(t, "yap")) else {
             return Err(perr("K0262", span, "İş çağrısında `yap` kelimesi eksik."));
@@ -3184,6 +3263,7 @@ impl<'a> Parser<'a> {
             kind: StmtKind::FuncCall {
                 module,
                 name,
+                type_args,
                 args,
                 result_into,
             },
@@ -5430,12 +5510,48 @@ impl<'a> ExprParser<'a> {
                         t.span.to(end_sp),
                     ));
                 }
-                // `AD işi` (birinci sınıf iş değeri)
+                // `AD[T] işi` veya `AD işi` (birinci sınıf iş değeri)
                 if self.t.get(self.i + 1).is_some_and(|x| is_kw(x, "işi")) {
                     let id = parse_ident(t)?;
                     let end_sp = self.t[self.i + 1].span;
                     self.i += 2;
-                    return Ok(mk(ExprKind::FuncRef(id), t.span.to(end_sp)));
+                    return Ok(mk(
+                        ExprKind::FuncRef {
+                            name: id,
+                            type_args: Vec::new(),
+                        },
+                        t.span.to(end_sp),
+                    ));
+                }
+                if matches!(
+                    self.t.get(self.i + 1).map(|x| &x.kind),
+                    Some(TokKind::LBracket)
+                ) {
+                    let mut depth = 0i32;
+                    let mut close_idx = None;
+                    for (k, tok) in self.t.iter().enumerate().skip(self.i + 1) {
+                        match tok.kind {
+                            TokKind::LBracket | TokKind::LParen => depth += 1,
+                            TokKind::RBracket => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    close_idx = Some(k);
+                                    break;
+                                }
+                            }
+                            TokKind::RParen => depth = (depth - 1).max(0),
+                            _ => {}
+                        }
+                    }
+                    if let Some(ci) = close_idx
+                        && self.t.get(ci + 1).is_some_and(|x| is_kw(x, "işi"))
+                    {
+                        let end_sp = self.t[ci + 1].span;
+                        let sp = t.span.to(end_sp);
+                        let (name, type_args) = parse_type_name_and_args(&self.t[self.i..=ci], sp)?;
+                        self.i = ci + 2;
+                        return Ok(mk(ExprKind::FuncRef { name, type_args }, sp));
+                    }
                 }
                 if matches!(
                     self.t.get(self.i + 1).map(|x| &x.kind),
@@ -6301,6 +6417,43 @@ fn parse_type_arg_list(inner: &[Token], span: Span) -> PResult<Vec<TypeExpr>> {
         }
     }
     Ok(out)
+}
+
+fn has_isini_func_call(slice: &[Token]) -> Option<usize> {
+    let name_start = if slice.get(1).is_some_and(|t| is_kw(t, "kütüphanesindeki")) {
+        2usize
+    } else {
+        0usize
+    };
+    if slice.len() <= name_start + 1 {
+        return None;
+    }
+    if is_kw(&slice[name_start + 1], "işini") {
+        return Some(name_start + 1);
+    }
+    if matches!(
+        slice.get(name_start + 1).map(|t| &t.kind),
+        Some(TokKind::LBracket)
+    ) {
+        let mut depth = 0i32;
+        for (k, tok) in slice.iter().enumerate().skip(name_start + 1) {
+            match tok.kind {
+                TokKind::LBracket | TokKind::LParen => depth += 1,
+                TokKind::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if slice.get(k + 1).is_some_and(|t| is_kw(t, "işini")) {
+                            return Some(k + 1);
+                        }
+                        return None;
+                    }
+                }
+                TokKind::RParen => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 fn parse_ident_with_type_params(toks: &[Token], span: Span) -> PResult<(Ident, Vec<Ident>)> {
