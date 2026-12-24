@@ -1,7 +1,7 @@
 # Aşama 12 — Modern Tür Sistemi ve İleri Dil Özellikleri (Teknik Tasarım)
 
 **Tarih:** 2026-12-24  
-**Durum:** 12A–12E ✅ Tamamlandı · 12F Planlandı  
+**Durum:** 12A–12E ✅ Tamamlandı · 12F-A & 12F-B ✅ Tamamlandı · 12F-C..12F-E Onay Bekliyor  
 **Hedef Platform:** Linux x86-64 (`x86_64-unknown-linux-gnu`)
 
 ---
