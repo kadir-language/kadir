@@ -1,7 +1,7 @@
 # Aşama 12 — Modern Tür Sistemi ve İleri Dil Özellikleri (Teknik Tasarım)
 
 **Tarih:** 2026-12-24  
-**Durum:** 12A–12C ✅ Tamamlandı · 12D ✅ Tamamlandı (Yerleşik Parametrik ADT Çekirdeği) · 12E Tasarım Aşamasında · 12F Planlandı  
+**Durum:** 12A–12E ✅ Tamamlandı · 12F Planlandı  
 **Hedef Platform:** Linux x86-64 (`x86_64-unknown-linux-gnu`)
 
 ---
@@ -99,21 +99,25 @@ Tüm yeni özellikler mevcut 8-crate boru hattından (`kadir-syntax` $\to$ `kadi
   - `Sonuç[T, H]` ise beklenen iş mantığı ve API hatalarını tip güvenli biçimde taşır; `eşle` ile zorunlu olarak ele alınır veya ileride `hata varsa ilet` kalıbıyla üst işleve yayılır.
   - `yok` değeri yalnızca dönüş değeri olmayan işlerin sonucu olarak kalır; "değer olabilir veya olmayabilir" durumları `Seçenek[T]` ile modellenir.
 
-### 12E — Closure ve Yüksek Dereceli İşler
-- **Önerilen sözdizimi:**
+### 12E — Closure ve Yüksek Dereceli İşler (✅ Tamamlandı)
+- **Gerçekleşen sözdizimi:**
   ```kadir
-  katla, (x tam sayı) -> x * 2 olsun.
-  # Çok satırlı anonim iş:
-  süzgeç, bir iş(x tam sayı) -> mantık:
-      x > 10 sonucunu geri ver.
+  iki_katı bir iş olarak x tam sayı alıp x * 2 sonucunu veren iş olsun.
+  kısa (x tam sayı alıp x + 1) olsun.
+  süzgeç bir iş olarak x tam sayı alıp:
+      x 10'dan büyük sonucunu geri ver.
   tamamdır.
+  sayılar'ı (x alıp x 2'den büyük) ile süz, sonucu büyükler olarak aklında tut.
+  büyükler'i (x alıp x * 10) ile dönüştür, sonucu onluklar olarak aklında tut.
+  onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklında tut.
   ```
-- **Sahiplik ve Bellek Modeli:**
-  - `Ty::Func { params: Vec<Ty>, ret: Box<Ty> }`.
-  - **Değer üzerinden yakalama (capture by value):** Closure oluşturulurken dış kapsamdan yakalanan değişkenler **kopyalanır / RC `retain` edilir** (`KadirKapama` / `TUR_KAPAMA = 8` heap nesnesi: `{ rc, tur, fn_ptr, env_len, env_kinds, env_vals }`).
-  - Closure `sabit` dış değişkenleri okuyabilir; yakalanan iç kopya dışarıdaki `artık` güncellemelerinden etkilenmez (use-after-free ve dangling pointer imkânsızdır).
-  - `kadir_nesne_release`, `KadirKapama` serbest bırakıldığında `env_kinds` tablosuna bakarak yakalanan `ELEM_HEAP` değerlerini serbest bırakır.
-- **IR & Cranelift:** `ClosureNew { dst, func_id, captures }`, `CallIndirect { dst, callee, args }`. Cranelift `call_indirect` ile yerel makine koduna derlenir.
+- **Tür, Sahiplik ve Bellek Modeli:**
+  - `kadir-sema`: `Ty::Is { params: Vec<Ty>, ret: Option<Box<Ty>> }`.
+  - `kadir-ir`: `Ty::Func` (kullanıcıya ait RC yönetimli closure tutamacı), `Ty::EnvPtr` (closure gövdesinin gizli ilk ortam parametresi), `FuncSig { params: Vec<Ty>, ret: Option<Ty> }`.
+  - **Değer üzerinden yakalama:** `KadirKapama` (`TUR_KAPAMA = 8`, `40` bayt: `{ rc, tur, fn_ptr, _pad/env_len, env_kinds, env_vals }`) yakalanan `ELEM_HEAP` nesnelerini `kadir_kapama_yeni` içinde bir kez `retain` eder; `kadir_nesne_release` bırakma anında `kapama_release_ic` ile temizler.
+  - Closure içinden yakalanan dış değişken değiştirilemez (`K0395`); dışarıdaki `artık` güncellemeleri closure'ın kopyasını etkilemez.
+  - İsimli işler `AD işi` ile sıfır-yakalamalı `KadirKapama` sarıcısı üzerinden birinci sınıf değer olarak aktarılır.
+- **IR & Cranelift:** `ClosureNew`, `ClosureEnvGet`, `CallIndirect` (Cranelift'te `(env_ptr, arg0, arg1, ...) -> R` ABI imzası); `süz`, `dönüştür`, `katla` eager çalışır. (Ayrıntılar: [STAGE12E-DESIGN.md](STAGE12E-DESIGN.md))
 
 ### 12F — Generic ve Özellik (Trait) Mimarisi Planı
 - **Bağımlılık Sırası:**
@@ -131,7 +135,7 @@ Tüm yeni özellikler mevcut 8-crate boru hattından (`kadir-syntax` $\to$ `kadi
 | `kadir-syntax` (`lexer.rs`, `ast.rs`, `parser.rs`) | `sabit`/`değişken`, `durum`, `eşle`, `=>`, `_`, anonim iş/closure AST düğümleri. |
 | `kadir-morphology` | Yeni sözcüklerde ek/soru uyumu ve kapsamlı testler. |
 | `kadir-sema` (`lib.rs`) | `Binding::is_const`, `EnumSchema`, exhaustiveness & reachability denetimi, `AppliedEnum` monomorphization, closure yakalama analizi. |
-| `kadir-ir` (`lib.rs`, `lower.rs`, `verify.rs`) | `Ty::Enum`, `Ty::Func`, `EnumNew/Tag/Field`, `ClosureNew`, `CallIndirect` ve doğrulayıcı kuralları. |
+| `kadir-ir` (`lib.rs`, `lower.rs`, `verify.rs`) | `Ty::Enum`, `Ty::Func`, `Ty::EnvPtr`, `FuncSig`, `EnumNew/Tag/Field`, `ClosureNew`, `ClosureEnvGet`, `CallIndirect` ve doğrulayıcı kuralları. |
 | `kadir-codegen` (`cranelift.rs`) | `Enum*` ve `Closure*` C ABI/dolaylı çağrı kod üretimi. |
 | `kadir-runtime` (`abi.rs`, yeni `durum.rs`, `kapama.rs`) | `TUR_DURUM`, `TUR_KAPAMA`, RC+COW release/retain dalları. |
 
