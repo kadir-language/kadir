@@ -26,6 +26,10 @@ pub enum Ty {
     DbConn,
     Kayit(u32),
     Enum(u32),
+    Is {
+        params: Vec<Ty>,
+        ret: Option<Box<Ty>>,
+    },
     /// Boş liste/sözlük gibi henüz eleman türü belirlenmemiş yer tutucu.
     Bilinmeyen,
     /// Hata zehri: art arda hata üretmemek için.
@@ -84,6 +88,14 @@ impl Ty {
             Ty::DbConn => "veritabanı bağlantısı".into(),
             Ty::Kayit(id) => format!("kayıt(#{id})"),
             Ty::Enum(id) => format!("durum(#{id})"),
+            Ty::Is { params, ret } => {
+                let ps: Vec<String> = params.iter().map(|p| p.ad()).collect();
+                let rs = ret
+                    .as_ref()
+                    .map(|r| r.ad())
+                    .unwrap_or_else(|| "yok".to_string());
+                format!("({} -> {rs})", ps.join(", "))
+            }
             Ty::Bilinmeyen => "belirsiz tür".into(),
             Ty::Hata => "hatalı değer".into(),
         }
@@ -101,6 +113,7 @@ impl Ty {
                 | Ty::HttpResp
                 | Ty::Kayit(_)
                 | Ty::Enum(_)
+                | Ty::Is { .. }
         )
     }
 }
@@ -148,6 +161,7 @@ pub enum TBin {
 pub enum TTemplatePart {
     Lit(String),
     Var(VarId, Ty),
+    Capture(u32, Ty),
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +178,13 @@ pub enum TExprKind {
     Str(String),
     Bool(bool),
     Var(VarId),
+    CaptureGet {
+        index: u32,
+    },
+    Closure {
+        func_idx: u32,
+        captures: Vec<TExpr>,
+    },
     EmptyList,
     EmptyDict,
     EmptyJsonObj,
@@ -366,6 +387,29 @@ pub enum TStmtKind {
         func_idx: u32,
         args: Vec<TExpr>,
         result_into: Option<VarId>,
+    },
+    CallIndirect {
+        callee: TExpr,
+        params: Vec<Ty>,
+        ret: Option<Ty>,
+        args: Vec<TExpr>,
+        result_into: Option<VarId>,
+    },
+    ListFilter {
+        target: VarId,
+        pred: TExpr,
+        result_into: VarId,
+    },
+    ListMap {
+        target: VarId,
+        mapper: TExpr,
+        result_into: VarId,
+    },
+    ListFold {
+        target: VarId,
+        init: TExpr,
+        folder: TExpr,
+        result_into: VarId,
     },
     Return(Option<TExpr>),
     Try {
@@ -583,6 +627,8 @@ pub enum TStmtKind {
 pub struct TFunc {
     pub symbol_name: String,
     pub param_count: usize,
+    pub is_closure: bool,
+    pub closure_env: Vec<Ty>,
     pub vars: Vec<VarInfo>,
     pub ret: Option<Ty>,
     pub body: Vec<TStmt>,
@@ -1106,6 +1152,12 @@ pub fn check_with_module_graph(
         in_http_route: false,
         cur_ret: None,
         seen_void_ret: false,
+        enclosing_visible: HashMap::new(),
+        capture_by_key: HashMap::new(),
+        captures_out: Vec::new(),
+        capture_env_tys: Vec::new(),
+        materialized_captures: HashMap::new(),
+        materialized_inits: Vec::new(),
         diags,
     };
     let mut all_stmts = Vec::new();
@@ -1246,6 +1298,26 @@ fn resolve_type_expr(
             Box::new(resolve_type_expr(k, unit_idx, reg, _span, diags)),
             Box::new(resolve_type_expr(v, unit_idx, reg, _span, diags)),
         ),
+        TypeExpr::Func { params, ret } => {
+            let ps: Vec<Ty> = params
+                .iter()
+                .map(|p| resolve_type_expr(p, unit_idx, reg, _span, diags))
+                .collect();
+            if ps.contains(&Ty::Hata) {
+                return Ty::Hata;
+            }
+            let r = match ret {
+                Some(rt) => {
+                    let resolved = resolve_type_expr(rt, unit_idx, reg, _span, diags);
+                    if resolved == Ty::Hata {
+                        return Ty::Hata;
+                    }
+                    Some(Box::new(resolved))
+                }
+                None => None,
+            };
+            Ty::Is { params: ps, ret: r }
+        }
         TypeExpr::Applied { module, name, args } => {
             if module.is_some() {
                 diags.push(err(
@@ -1362,6 +1434,12 @@ struct Checker<'a> {
     in_http_route: bool,
     cur_ret: Option<Ty>,
     seen_void_ret: bool,
+    enclosing_visible: HashMap<String, (TExpr, Ty, String)>,
+    capture_by_key: HashMap<String, (u32, Ty)>,
+    captures_out: Vec<TExpr>,
+    capture_env_tys: Vec<Ty>,
+    materialized_captures: HashMap<String, VarId>,
+    materialized_inits: Vec<TStmt>,
     diags: Vec<Diagnostic>,
 }
 
@@ -1418,6 +1496,602 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 impl<'a> Checker<'a> {
+    fn snapshot_enclosing_visible(&mut self, span: Span) -> HashMap<String, (TExpr, Ty, String)> {
+        let mut out = HashMap::new();
+        let enc_items: Vec<(String, Ty, String)> = self
+            .enclosing_visible
+            .iter()
+            .map(|(k, (_, ty, shown))| (k.clone(), ty.clone(), shown.clone()))
+            .collect();
+        for (k, ty, shown) in enc_items {
+            if let Some(cap_expr) = self.try_capture_read(&k, span) {
+                out.insert(k, (cap_expr, ty, shown));
+            }
+        }
+        for scope in &self.scopes {
+            for (k, b) in scope {
+                let ty = self.vars[b.id.0 as usize].ty.clone();
+                let shown = self.vars[b.id.0 as usize].name.clone();
+                out.insert(
+                    k.clone(),
+                    (
+                        TExpr {
+                            kind: TExprKind::Var(b.id),
+                            ty: ty.clone(),
+                            span,
+                        },
+                        ty,
+                        shown,
+                    ),
+                );
+            }
+        }
+        out
+    }
+
+    fn try_capture_read(&mut self, key: &str, span: Span) -> Option<TExpr> {
+        if let Some((idx, ty)) = self.capture_by_key.get(key).cloned() {
+            return Some(TExpr {
+                kind: TExprKind::CaptureGet { index: idx },
+                ty,
+                span,
+            });
+        }
+        let (parent_expr, ty, _) = self.enclosing_visible.get(key)?.clone();
+        let idx = self.captures_out.len() as u32;
+        self.captures_out.push(parent_expr);
+        self.capture_env_tys.push(ty.clone());
+        self.capture_by_key
+            .insert(key.to_string(), (idx, ty.clone()));
+        Some(TExpr {
+            kind: TExprKind::CaptureGet { index: idx },
+            ty,
+            span,
+        })
+    }
+
+    fn reject_if_captured_mutation(&mut self, key: &str, span: Span) -> bool {
+        if self.lookup(key).is_none()
+            && let Some((_, _, shown)) = self.enclosing_visible.get(key).cloned()
+        {
+            self.diags.push(err(
+                "K0395",
+                span,
+                format!(
+                    "`{shown}` dış kapsamdan yakalanmış salt okunur bir değerdir; anonim iş içinden değiştirilemez."
+                ),
+            ));
+            return true;
+        }
+        false
+    }
+
+    fn lookup_closure_var_for_call(&mut self, key: &str, span: Span) -> Option<TExpr> {
+        if let Some(b) = self.lookup(key) {
+            let ty = self.vars[b.id.0 as usize].ty.clone();
+            return Some(TExpr {
+                kind: TExprKind::Var(b.id),
+                ty,
+                span,
+            });
+        }
+        self.try_capture_read(key, span)
+    }
+
+    fn check_closure_arg(&mut self, expr: &Expr, expected: &Ty) -> TExpr {
+        if let Ty::Is { params, .. } = expected {
+            match &expr.kind {
+                ExprKind::Closure {
+                    params: cparams,
+                    body,
+                } => return self.check_closure(cparams, body, Some(params), expr.span),
+                ExprKind::FuncRef(id) => return self.check_func_ref(id, Some(params), expr.span),
+                _ => {}
+            }
+        }
+        self.expr(expr)
+    }
+
+    fn check_closure(
+        &mut self,
+        params: &[ClosureParam],
+        body: &ClosureBody,
+        expected_params: Option<&[Ty]>,
+        span: Span,
+    ) -> TExpr {
+        if let Some(ep) = expected_params
+            && ep.len() != params.len()
+        {
+            self.diags.push(terr(
+                "K0391",
+                span,
+                format!(
+                    "Anonim iş {} parametre bekliyor ama {} parametre yazıldı.",
+                    ep.len(),
+                    params.len()
+                ),
+            ));
+            return Self::poison(span);
+        }
+
+        let mut param_tys = Vec::with_capacity(params.len());
+        let mut sub_vars = Vec::with_capacity(params.len());
+        let mut sub_scope = HashMap::new();
+
+        for (i, p) in params.iter().enumerate() {
+            let pty = if let Some(te) = &p.ty {
+                let resolved =
+                    resolve_type_expr(te, self.cur_mod, self.reg, p.span, &mut self.diags);
+                if let Some(ep) = expected_params
+                    && resolved != Ty::Hata
+                    && resolved != ep[i]
+                {
+                    self.diags.push(terr(
+                        "K0391",
+                        p.span,
+                        format!(
+                            "`{}` parametresi `{}` türünde olmalı ama `{}` yazıldı.",
+                            p.name.text,
+                            ep[i].ad(),
+                            resolved.ad()
+                        ),
+                    ));
+                    return Self::poison(span);
+                }
+                resolved
+            } else if let Some(ep) = expected_params {
+                ep[i].clone()
+            } else {
+                self.diags.push(err(
+                    "K0391",
+                    p.span,
+                    format!(
+                        "`{}` parametresinin türünü belirtmelisin (ör. `{} tam sayı`).",
+                        p.name.text, p.name.text
+                    ),
+                ));
+                return Self::poison(span);
+            };
+            if pty == Ty::Hata {
+                return Self::poison(span);
+            }
+            let vid = VarId(sub_vars.len() as u32);
+            sub_vars.push(VarInfo {
+                name: p.name.text.clone(),
+                ty: pty.clone(),
+                readonly: true,
+                is_const: true,
+            });
+            sub_scope.insert(
+                p.name.key.clone(),
+                Binding {
+                    id: vid,
+                    def_span: p.span,
+                },
+            );
+            param_tys.push(pty);
+        }
+
+        let enclosing_visible = self.snapshot_enclosing_visible(span);
+        let idx = self.reg.funcs.len();
+        self.reg.funcs.push(None);
+        self.reg.states.push(InstState::Checking(None));
+
+        let mut sub = Checker {
+            sm: self.sm,
+            reg: self.reg,
+            cur_mod: self.cur_mod,
+            vars: sub_vars,
+            scopes: vec![sub_scope],
+            dead: HashMap::new(),
+            loop_depth: 0,
+            in_func_idx: Some(idx),
+            in_http_route: false,
+            cur_ret: None,
+            seen_void_ret: false,
+            enclosing_visible,
+            capture_by_key: HashMap::new(),
+            captures_out: Vec::new(),
+            capture_env_tys: Vec::new(),
+            materialized_captures: HashMap::new(),
+            materialized_inits: Vec::new(),
+            diags: Vec::new(),
+        };
+
+        let (mut tbody, ret_ty) = match body {
+            ClosureBody::Single(e) => {
+                let te = sub.expr(e);
+                let rty = if te.ty == Ty::Hata {
+                    None
+                } else {
+                    Some(te.ty.clone())
+                };
+                let sp = te.span;
+                (
+                    vec![TStmt {
+                        kind: TStmtKind::Return(Some(te)),
+                        span: sp,
+                    }],
+                    rty,
+                )
+            }
+            ClosureBody::Block(stmts) => {
+                let b = sub.block_stmts(stmts, false);
+                let rty = sub.cur_ret.clone();
+                (b, rty)
+            }
+        };
+
+        let captures_out = sub.captures_out;
+        let capture_env_tys = sub.capture_env_tys;
+        let sub_vars = sub.vars;
+        if !sub.materialized_inits.is_empty() {
+            let mut combined = sub.materialized_inits;
+            combined.extend(tbody);
+            tbody = combined;
+        }
+        self.diags.extend(sub.diags);
+        self.reg.funcs[idx] = Some(TFunc {
+            symbol_name: format!("__kadir_kapama_{idx}"),
+            param_count: params.len(),
+            is_closure: true,
+            closure_env: capture_env_tys,
+            vars: sub_vars,
+            ret: ret_ty.clone(),
+            body: tbody,
+        });
+
+        TExpr {
+            kind: TExprKind::Closure {
+                func_idx: idx as u32,
+                captures: captures_out,
+            },
+            ty: Ty::Is {
+                params: param_tys,
+                ret: ret_ty.map(Box::new),
+            },
+            span,
+        }
+    }
+
+    fn check_func_ref(&mut self, id: &Ident, expected_params: Option<&[Ty]>, span: Span) -> TExpr {
+        if let Some(v) = self.lookup_closure_var_for_call(&id.key, span) {
+            if matches!(v.ty, Ty::Is { .. }) {
+                return v;
+            }
+            self.diags.push(terr(
+                "K0392",
+                span,
+                format!("`{}` bir iş değeri değil (`{}`).", id.text, v.ty.ad()),
+            ));
+            return Self::poison(span);
+        }
+
+        let ms = &self.reg.mod_scopes[self.cur_mod];
+        let Some(global_key) = ms.local_funcs.get(&id.key).cloned() else {
+            self.diags.push(err(
+                "K0344",
+                id.span,
+                format!("`{}` diye bir iş bulamadım.", id.text),
+            ));
+            return Self::poison(span);
+        };
+        let Some(def) = self.reg.defs.get(&global_key).cloned() else {
+            return Self::poison(span);
+        };
+
+        let arg_tys: Vec<Ty> = if let Some(ep) = expected_params {
+            if ep.len() != def.params.len() {
+                self.diags.push(terr(
+                    "K0345",
+                    span,
+                    format!(
+                        "`{}` işi {} parametre alıyor ama burada {} bekleniyor.",
+                        id.text,
+                        def.params.len(),
+                        ep.len()
+                    ),
+                ));
+                return Self::poison(span);
+            }
+            ep.to_vec()
+        } else if def.params.is_empty() {
+            Vec::new()
+        } else {
+            self.diags.push(err(
+                "K0392",
+                span,
+                format!(
+                    "`{}` işinin parametre türleri bağlamdan çıkarılamadı; anonim iş (`bir iş olarak ...`) kullan veya tür bilgisi veren bir bağlamda geçir.",
+                    id.text
+                ),
+            ));
+            return Self::poison(span);
+        };
+
+        let Some((target_idx, ret_ty)) = self.instantiate_func(&def, &arg_tys, span) else {
+            return Self::poison(span);
+        };
+
+        // Sıfır-yakalamalı sarıcı fonksiyon oluştur
+        let wrap_idx = self.reg.funcs.len();
+        self.reg.funcs.push(None);
+        self.reg.states.push(InstState::Checking(None));
+        let mut w_vars = Vec::with_capacity(arg_tys.len() + 1);
+        let mut call_args = Vec::with_capacity(arg_tys.len());
+        for (i, pt) in arg_tys.iter().enumerate() {
+            let vid = VarId(i as u32);
+            w_vars.push(VarInfo {
+                name: format!("_p{i}"),
+                ty: pt.clone(),
+                readonly: true,
+                is_const: true,
+            });
+            call_args.push(TExpr {
+                kind: TExprKind::Var(vid),
+                ty: pt.clone(),
+                span,
+            });
+        }
+        let mut body = Vec::new();
+        if let Some(rt) = &ret_ty {
+            let res_vid = VarId(w_vars.len() as u32);
+            w_vars.push(VarInfo {
+                name: "_sonuc".to_string(),
+                ty: rt.clone(),
+                readonly: false,
+                is_const: false,
+            });
+            body.push(TStmt {
+                kind: TStmtKind::FuncCall {
+                    func_idx: target_idx as u32,
+                    args: call_args,
+                    result_into: Some(res_vid),
+                },
+                span,
+            });
+            body.push(TStmt {
+                kind: TStmtKind::Return(Some(TExpr {
+                    kind: TExprKind::Var(res_vid),
+                    ty: rt.clone(),
+                    span,
+                })),
+                span,
+            });
+        } else {
+            body.push(TStmt {
+                kind: TStmtKind::FuncCall {
+                    func_idx: target_idx as u32,
+                    args: call_args,
+                    result_into: None,
+                },
+                span,
+            });
+        }
+
+        self.reg.funcs[wrap_idx] = Some(TFunc {
+            symbol_name: format!("__kadir_sarici_{wrap_idx}_{}", def.name.key),
+            param_count: arg_tys.len(),
+            is_closure: true,
+            closure_env: Vec::new(),
+            vars: w_vars,
+            ret: ret_ty.clone(),
+            body,
+        });
+
+        TExpr {
+            kind: TExprKind::Closure {
+                func_idx: wrap_idx as u32,
+                captures: Vec::new(),
+            },
+            ty: Ty::Is {
+                params: arg_tys,
+                ret: ret_ty.map(Box::new),
+            },
+            span,
+        }
+    }
+
+    fn resolve_higher_order_list_and_result(
+        &mut self,
+        target: &WordRef,
+        verb: &str,
+        result_var: &Ident,
+        span: Span,
+    ) -> Option<(VarId, Ty)> {
+        let tid = self.resolve_word_ref(target, &[Some(Case::Accusative)], verb, false)?;
+        let elem_ty = match self.vars[tid.0 as usize].ty.clone() {
+            Ty::Liste(ic) if *ic == Ty::Bilinmeyen => {
+                self.diags.push(err(
+                    "K0331",
+                    span,
+                    format!(
+                        "`{}` boş bir liste; önce eleman türü belirlenmeli.",
+                        self.vars[tid.0 as usize].name
+                    ),
+                ));
+                return None;
+            }
+            Ty::Liste(ic) => *ic,
+            Ty::Hata => return None,
+            other => {
+                self.diags.push(terr(
+                    "K0332",
+                    span,
+                    format!(
+                        "`{verb}` yalnızca listelerde çalışır; burada `{}` var.",
+                        other.ad()
+                    ),
+                ));
+                return None;
+            }
+        };
+        if let Some(prev) = self.lookup(&result_var.key) {
+            let line = self.line_of(prev.def_span);
+            let shown = self.vars[prev.id.0 as usize].name.clone();
+            self.diags.push(err(
+                "K0304",
+                result_var.span,
+                format!(
+                    "`{shown}` zaten var ({line}. satırda tanımlamıştın). Başka bir ad kullan."
+                ),
+            ));
+            return None;
+        }
+        Some((tid, elem_ty))
+    }
+
+    fn bind_result_var(&mut self, result_var: &Ident, ty: Ty) -> VarId {
+        let vid = VarId(self.vars.len() as u32);
+        self.vars.push(VarInfo {
+            name: result_var.text.clone(),
+            ty,
+            readonly: false,
+            is_const: false,
+        });
+        self.scopes.last_mut().expect("kapsam").insert(
+            result_var.key.clone(),
+            Binding {
+                id: vid,
+                def_span: result_var.span,
+            },
+        );
+        vid
+    }
+
+    fn check_list_filter(
+        &mut self,
+        target: &WordRef,
+        pred: &Expr,
+        result_var: &Ident,
+        span: Span,
+    ) -> Option<TStmt> {
+        let (tid, elem_ty) =
+            self.resolve_higher_order_list_and_result(target, "süz", result_var, span)?;
+        let expected_fn = Ty::Is {
+            params: vec![elem_ty.clone()],
+            ret: Some(Box::new(Ty::Mantik)),
+        };
+        let tpred = self.check_closure_arg(pred, &expected_fn);
+        if tpred.ty == Ty::Hata {
+            return None;
+        }
+        if tpred.ty != expected_fn {
+            self.diags.push(terr(
+                "K0391",
+                pred.span,
+                format!(
+                    "`süz` koşulu `{}` türünde olmalı ama `{}` verildi.",
+                    expected_fn.ad(),
+                    tpred.ty.ad()
+                ),
+            ));
+            return None;
+        }
+        let rvid = self.bind_result_var(result_var, Ty::Liste(Box::new(elem_ty)));
+        Some(TStmt {
+            kind: TStmtKind::ListFilter {
+                target: tid,
+                pred: tpred,
+                result_into: rvid,
+            },
+            span,
+        })
+    }
+
+    fn check_list_map(
+        &mut self,
+        target: &WordRef,
+        mapper: &Expr,
+        result_var: &Ident,
+        span: Span,
+    ) -> Option<TStmt> {
+        let (tid, elem_ty) =
+            self.resolve_higher_order_list_and_result(target, "dönüştür", result_var, span)?;
+        let expected_any = Ty::Is {
+            params: vec![elem_ty.clone()],
+            ret: None,
+        };
+        let tmap = self.check_closure_arg(mapper, &expected_any);
+        if tmap.ty == Ty::Hata {
+            return None;
+        }
+        let out_ty = match &tmap.ty {
+            Ty::Is {
+                params,
+                ret: Some(r),
+            } if params.len() == 1 && params[0] == elem_ty => (**r).clone(),
+            _ => {
+                self.diags.push(terr(
+                    "K0391",
+                    mapper.span,
+                    format!(
+                        "`dönüştür` işi `({} -> <tür>)` biçiminde olmalı ama `{}` verildi.",
+                        elem_ty.ad(),
+                        tmap.ty.ad()
+                    ),
+                ));
+                return None;
+            }
+        };
+        let rvid = self.bind_result_var(result_var, Ty::Liste(Box::new(out_ty)));
+        Some(TStmt {
+            kind: TStmtKind::ListMap {
+                target: tid,
+                mapper: tmap,
+                result_into: rvid,
+            },
+            span,
+        })
+    }
+
+    fn check_list_fold(
+        &mut self,
+        target: &WordRef,
+        init: &Expr,
+        folder: &Expr,
+        result_var: &Ident,
+        span: Span,
+    ) -> Option<TStmt> {
+        let (tid, elem_ty) =
+            self.resolve_higher_order_list_and_result(target, "katla", result_var, span)?;
+        let tinit = self.expr(init);
+        if tinit.ty == Ty::Hata {
+            return None;
+        }
+        let acc_ty = tinit.ty.clone();
+        let expected_fn = Ty::Is {
+            params: vec![acc_ty.clone(), elem_ty.clone()],
+            ret: Some(Box::new(acc_ty.clone())),
+        };
+        let tfold = self.check_closure_arg(folder, &expected_fn);
+        if tfold.ty == Ty::Hata {
+            return None;
+        }
+        if tfold.ty != expected_fn {
+            self.diags.push(terr(
+                "K0391",
+                folder.span,
+                format!(
+                    "`katla` birleştiricisi `{}` türünde olmalı ama `{}` verildi.",
+                    expected_fn.ad(),
+                    tfold.ty.ad()
+                ),
+            ));
+            return None;
+        }
+        let rvid = self.bind_result_var(result_var, acc_ty);
+        Some(TStmt {
+            kind: TStmtKind::ListFold {
+                target: tid,
+                init: tinit,
+                folder: tfold,
+                result_into: rvid,
+            },
+            span,
+        })
+    }
+
     fn lookup(&self, key: &str) -> Option<&Binding> {
         self.scopes.iter().rev().find_map(|s| s.get(key))
     }
@@ -1502,6 +2176,28 @@ impl<'a> Checker<'a> {
     }
 
     /// Türkçe ek motoru ile değişken başvurusu çözer.
+    fn materialize_captured_local(&mut self, key: &str, span: Span) -> VarId {
+        if let Some(&vid) = self.materialized_captures.get(key) {
+            return vid;
+        }
+        let cap_expr = self
+            .try_capture_read(key, span)
+            .expect("enclosing_visible içinde bulunmalı");
+        let vid = VarId(self.vars.len() as u32);
+        self.vars.push(VarInfo {
+            name: format!("__cap_{key}"),
+            ty: cap_expr.ty.clone(),
+            readonly: true,
+            is_const: true,
+        });
+        self.materialized_captures.insert(key.to_string(), vid);
+        self.materialized_inits.push(TStmt {
+            kind: TStmtKind::Define(vid, cap_expr),
+            span,
+        });
+        vid
+    }
+
     fn resolve_word_ref(
         &mut self,
         target: &WordRef,
@@ -1512,6 +2208,32 @@ impl<'a> Checker<'a> {
         match target {
             WordRef::Apostrophe { word, suffix, span } => {
                 let Some(b) = self.lookup(&word.key) else {
+                    if update && self.reject_if_captured_mutation(&word.key, word.span) {
+                        return None;
+                    }
+                    if !update && self.enclosing_visible.contains_key(&word.key) {
+                        let ok = allowed.iter().any(|c| match c {
+                            Some(case) => morph::suffix_belongs(*case, suffix),
+                            None => false,
+                        });
+                        if !ok {
+                            let want = allowed
+                                .iter()
+                                .flatten()
+                                .map(|c| c.ad())
+                                .collect::<Vec<_>>()
+                                .join(" veya ");
+                            self.diags.push(err(
+                                "K0306",
+                                *span,
+                                format!(
+                                    "`{verb}` ile {want} eki kullanılır; `'{suffix}` bu ek değil."
+                                ),
+                            ));
+                            return None;
+                        }
+                        return Some(self.materialize_captured_local(&word.key, *span));
+                    }
                     self.undefined(word, update);
                     return None;
                 };
@@ -1560,6 +2282,23 @@ impl<'a> Checker<'a> {
                         None
                     }
                     ResolveResult::NotFound { apostrophe_hint } => {
+                        if !self.enclosing_visible.is_empty() {
+                            let enc_keys: Vec<String> =
+                                self.enclosing_visible.keys().cloned().collect();
+                            if let ResolveResult::Unique(cand) =
+                                morph::resolve_word(&id.text, &enc_keys, allowed)
+                            {
+                                if update {
+                                    if self.reject_if_captured_mutation(&cand.stem_key, id.span) {
+                                        return None;
+                                    }
+                                } else {
+                                    return Some(
+                                        self.materialize_captured_local(&cand.stem_key, id.span),
+                                    );
+                                }
+                            }
+                        }
                         if let Some(hint) = apostrophe_hint {
                             self.diags.push(err(
                                 "K0305",
@@ -1720,7 +2459,13 @@ impl<'a> Checker<'a> {
                                     tparts.push(TTemplatePart::Var(vid, ty));
                                 }
                                 None => {
-                                    self.undefined(id, false);
+                                    if let Some(cap) = self.try_capture_read(&id.key, id.span) {
+                                        if let TExprKind::CaptureGet { index } = cap.kind {
+                                            tparts.push(TTemplatePart::Capture(index, cap.ty));
+                                        }
+                                    } else {
+                                        self.undefined(id, false);
+                                    }
                                 }
                             },
                         }
@@ -1731,6 +2476,13 @@ impl<'a> Checker<'a> {
                     });
                 }
                 let v = self.expr(e);
+                if matches!(v.ty, Ty::Is { .. }) {
+                    self.diags.push(terr(
+                        "K0394",
+                        e.span,
+                        "İş (closure) değerleri `de.` ile doğrudan yazdırılamaz.",
+                    ));
+                }
                 Some(TStmt {
                     kind: TStmtKind::Say(v),
                     span: s.span,
@@ -1777,6 +2529,9 @@ impl<'a> Checker<'a> {
             StmtKind::Update { name, value } => {
                 let v = self.expr(value);
                 let Some(b) = self.lookup(&name.key) else {
+                    if self.reject_if_captured_mutation(&name.key, name.span) {
+                        return None;
+                    }
                     self.undefined(name, true);
                     return None;
                 };
@@ -2550,8 +3305,10 @@ impl<'a> Checker<'a> {
                         match &self.cur_ret {
                             None => {
                                 self.cur_ret = Some(te.ty.clone());
-                                if let Some(idx) = self.in_func_idx {
-                                    self.reg.states[idx] = InstState::Checking(Some(te.ty.clone()));
+                                if let Some(idx) = self.in_func_idx
+                                    && let Some(st) = self.reg.states.get_mut(idx)
+                                {
+                                    *st = InstState::Checking(Some(te.ty.clone()));
                                 }
                             }
                             Some(prev) if *prev != te.ty => {
@@ -2574,12 +3331,126 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            StmtKind::ListFilter {
+                target,
+                pred,
+                result_var,
+            } => self.check_list_filter(target, pred, result_var, s.span),
+            StmtKind::ListMap {
+                target,
+                mapper,
+                result_var,
+            } => self.check_list_map(target, mapper, result_var, s.span),
+            StmtKind::ListFold {
+                target,
+                init,
+                folder,
+                result_var,
+            } => self.check_list_fold(target, init, folder, result_var, s.span),
             StmtKind::FuncCall {
                 module,
                 name,
                 args,
                 result_into,
             } => {
+                if module.is_none()
+                    && let Some(callee_expr) =
+                        self.lookup_closure_var_for_call(&name.key, name.span)
+                {
+                    let Ty::Is { params, ret } = callee_expr.ty.clone() else {
+                        self.diags.push(terr(
+                            "K0309",
+                            name.span,
+                            format!("`{}` bir iş değil; çağrılamaz.", name.text),
+                        ));
+                        return None;
+                    };
+                    if args.len() != params.len() {
+                        self.diags.push(terr(
+                            "K0345",
+                            name.span,
+                            format!(
+                                "`{}` işine {} değer verdin ama bu iş {} değer alıyor.",
+                                name.text,
+                                args.len(),
+                                params.len()
+                            ),
+                        ));
+                        return None;
+                    }
+                    let mut t_args = Vec::with_capacity(args.len());
+                    for (i, a) in args.iter().enumerate() {
+                        let ta = self.check_closure_arg(a, &params[i]);
+                        if ta.ty == Ty::Hata {
+                            return None;
+                        }
+                        if ta.ty != params[i] {
+                            self.diags.push(terr(
+                                "K0346",
+                                a.span,
+                                format!(
+                                    "`{}` işinin {}. parametresi {} olmalı ama {} verdin.",
+                                    name.text,
+                                    i + 1,
+                                    params[i].ad(),
+                                    ta.ty.ad()
+                                ),
+                            ));
+                            return None;
+                        }
+                        t_args.push(ta);
+                    }
+                    let res_vid = match (result_into, &ret) {
+                        (Some(rv), Some(rt)) => {
+                            if let Some(prev) = self.lookup(&rv.key) {
+                                let line = self.line_of(prev.def_span);
+                                let shown = self.vars[prev.id.0 as usize].name.clone();
+                                self.diags.push(err(
+                                    "K0304",
+                                    rv.span,
+                                    format!(
+                                        "`{shown}` zaten var ({line}. satırda tanımlamıştın). Başka bir ad kullan."
+                                    ),
+                                ));
+                                return None;
+                            }
+                            let vid = VarId(self.vars.len() as u32);
+                            self.vars.push(VarInfo {
+                                name: rv.text.clone(),
+                                ty: (**rt).clone(),
+                                readonly: false,
+                                is_const: false,
+                            });
+                            self.scopes.last_mut().expect("kapsam").insert(
+                                rv.key.clone(),
+                                Binding {
+                                    id: vid,
+                                    def_span: rv.span,
+                                },
+                            );
+                            Some(vid)
+                        }
+                        (Some(rv), None) => {
+                            self.diags.push(err(
+                                "K0347",
+                                rv.span,
+                                format!("`{}` işi bir değer döndürmüyor.", name.text),
+                            ));
+                            return None;
+                        }
+                        (None, _) => None,
+                    };
+                    return Some(TStmt {
+                        kind: TStmtKind::CallIndirect {
+                            callee: callee_expr,
+                            params,
+                            ret: ret.map(|b| *b),
+                            args: t_args,
+                            result_into: res_vid,
+                        },
+                        span: s.span,
+                    });
+                }
                 let mut t_args = Vec::with_capacity(args.len());
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for a in args {
@@ -3530,6 +4401,12 @@ impl<'a> Checker<'a> {
                     in_http_route: true,
                     cur_ret: None,
                     seen_void_ret: false,
+                    enclosing_visible: HashMap::new(),
+                    capture_by_key: HashMap::new(),
+                    captures_out: Vec::new(),
+                    capture_env_tys: Vec::new(),
+                    materialized_captures: HashMap::new(),
+                    materialized_inits: Vec::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -3537,6 +4414,8 @@ impl<'a> Checker<'a> {
                 self.reg.funcs[idx] = Some(TFunc {
                     symbol_name: format!("__kadir_rota_{idx}"),
                     param_count: 1,
+                    is_closure: false,
+                    closure_env: Vec::new(),
                     vars: sub.vars,
                     ret: None,
                     body: tbody,
@@ -4038,6 +4917,12 @@ impl<'a> Checker<'a> {
                     in_http_route: false,
                     cur_ret: None,
                     seen_void_ret: false,
+                    enclosing_visible: HashMap::new(),
+                    capture_by_key: HashMap::new(),
+                    captures_out: Vec::new(),
+                    capture_env_tys: Vec::new(),
+                    materialized_captures: HashMap::new(),
+                    materialized_inits: Vec::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -4045,6 +4930,8 @@ impl<'a> Checker<'a> {
                 self.reg.funcs[idx] = Some(TFunc {
                     symbol_name: format!("__kadir_gui_tikla_{idx}"),
                     param_count: 0,
+                    is_closure: false,
+                    closure_env: Vec::new(),
                     vars: sub.vars,
                     ret: None,
                     body: tbody,
@@ -4073,6 +4960,12 @@ impl<'a> Checker<'a> {
                     in_http_route: false,
                     cur_ret: None,
                     seen_void_ret: false,
+                    enclosing_visible: HashMap::new(),
+                    capture_by_key: HashMap::new(),
+                    captures_out: Vec::new(),
+                    capture_env_tys: Vec::new(),
+                    materialized_captures: HashMap::new(),
+                    materialized_inits: Vec::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -4080,6 +4973,8 @@ impl<'a> Checker<'a> {
                 self.reg.funcs[idx] = Some(TFunc {
                     symbol_name: format!("__kadir_gui_yasam_{idx}"),
                     param_count: 0,
+                    is_closure: false,
+                    closure_env: Vec::new(),
                     vars: sub.vars,
                     ret: None,
                     body: tbody,
@@ -4181,6 +5076,12 @@ impl<'a> Checker<'a> {
                     in_http_route: false,
                     cur_ret: None,
                     seen_void_ret: false,
+                    enclosing_visible: HashMap::new(),
+                    capture_by_key: HashMap::new(),
+                    captures_out: Vec::new(),
+                    capture_env_tys: Vec::new(),
+                    materialized_captures: HashMap::new(),
+                    materialized_inits: Vec::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -4188,6 +5089,8 @@ impl<'a> Checker<'a> {
                 self.reg.funcs[idx] = Some(TFunc {
                     symbol_name: format!("__kadir_oyun_kare_{idx}"),
                     param_count: 0,
+                    is_closure: false,
+                    closure_env: Vec::new(),
                     vars: sub.vars,
                     ret: None,
                     body: tbody,
@@ -5475,6 +6378,12 @@ impl<'a> Checker<'a> {
             in_http_route: false,
             cur_ret: None,
             seen_void_ret: false,
+            enclosing_visible: HashMap::new(),
+            capture_by_key: HashMap::new(),
+            captures_out: Vec::new(),
+            capture_env_tys: Vec::new(),
+            materialized_captures: HashMap::new(),
+            materialized_inits: Vec::new(),
             diags: Vec::new(),
         };
         let body = fc.block_stmts(&def.body, false);
@@ -5487,6 +6396,8 @@ impl<'a> Checker<'a> {
         self.reg.funcs[idx] = Some(TFunc {
             symbol_name: format!("kadir_is_{idx}_{}", def.name.key),
             param_count: def.params.len(),
+            is_closure: false,
+            closure_env: Vec::new(),
             vars: f_vars_done,
             ret: ret_ty.clone(),
             body,
@@ -6054,10 +6965,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 None => {
-                    self.undefined(id, false);
-                    Self::poison(span)
+                    if let Some(cap) = self.try_capture_read(&id.key, span) {
+                        cap
+                    } else {
+                        self.undefined(id, false);
+                        Self::poison(span)
+                    }
                 }
             },
+            ExprKind::Closure { params, body } => self.check_closure(params, body, None, span),
+            ExprKind::FuncRef(id) => self.check_func_ref(id, None, span),
             ExprKind::Unary(UnOp::Neg, inner) => {
                 let v = self.expr(inner);
                 if v.ty == Ty::Hata {
@@ -6104,6 +7021,14 @@ impl<'a> Checker<'a> {
             ExprKind::Compare(op, l, r) => {
                 let (l, r) = (self.expr(l), self.expr(r));
                 if l.ty == Ty::Hata || r.ty == Ty::Hata {
+                    return Self::poison(span);
+                }
+                if matches!(l.ty, Ty::Is { .. }) || matches!(r.ty, Ty::Is { .. }) {
+                    self.diags.push(terr(
+                        "K0393",
+                        span,
+                        "İş (closure) değerleri `eşit mi` veya `farklı mı` ile karşılaştırılamaz.",
+                    ));
                     return Self::poison(span);
                 }
                 let (l, r, oty) = if l.ty.sayisal() && r.ty.sayisal() {
