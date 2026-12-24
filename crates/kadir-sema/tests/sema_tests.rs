@@ -603,3 +603,55 @@ tamamdır.
         "K0387",
     );
 }
+
+#[test]
+fn kapama_ve_yuksek_dereceli_is_tip_denetimi() {
+    let ok_src = r#"
+topla diye bir iş oluştur: a ve b sayıları al. a + b sonucunu geri ver. tamamdır.
+uygula diye bir iş oluştur: f ve x değerleri al.
+    f işini x ile yap, sonucu s olarak aklında tut.
+    s sonucunu geri ver.
+tamamdır.
+
+çarpan 3 olsun.
+üç_katı bir iş olarak n tam sayı alıp n * çarpan sonucunu veren iş olsun.
+uygula işini üç_katı ve 7 ile yap, sonucu son1 olarak aklında tut.
+
+sayılar [1, 2, 3, 4] olsun.
+sayılar'ı (x alıp x 2'den büyük) ile süz, sonucu büyükler olarak aklında tut.
+sayılar'ı (x alıp x * 2) ile dönüştür, sonucu katlar olarak aklında tut.
+sayılar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklında tut.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let p = kadir_syntax::parse(&sm.text);
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let c = kadir_sema::check(&p.program, &sm);
+    assert!(!c.has_errors(), "{:?}", c.diagnostics);
+
+    // K0395: kapama içinden yakalanan dış değişken değiştirilemez
+    sema_err(
+        "değişken x 10 olsun.\nf bir iş olarak y tam sayı alıp:\n    artık x 20 olsun.\n    x + y sonucunu geri ver.\ntamamdır.\n",
+        "K0395",
+    );
+
+    // K0393: iş değerleri karşılaştırılamaz
+    sema_err(
+        "f1 (x tam sayı alıp x + 1) olsun.\nf2 (x tam sayı alıp x + 2) olsun.\nf1 f2'ye eşit mi? öyleyse:\n    1 de.\ntamamdır.\n",
+        "K0393",
+    );
+
+    // K0394: iş değerleri doğrudan yazdırılamaz
+    sema_err("f (x tam sayı alıp x + 1) olsun.\nf de.\n", "K0394");
+
+    // K0392: tür bağlamı olmadan parametreli isimli iş referansı belirsiz
+    sema_err(
+        "topla diye bir iş oluştur: a ve b sayıları al. a + b sonucunu geri ver. tamamdır.\nf topla işi olsun.\n",
+        "K0392",
+    );
+
+    // süz yüklemi mantık döndürmeli
+    sema_err(
+        "sayılar [1, 2, 3] olsun.\nsayılar'ı (x alıp x + 1) ile süz, sonucu s olarak aklında tut.\n",
+        "K0391",
+    );
+}
