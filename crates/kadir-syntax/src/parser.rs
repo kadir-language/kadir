@@ -694,6 +694,52 @@ impl<'a> Parser<'a> {
             });
         }
 
+        // `[sabit|değişken] AD [,] [artık] bir iş olarak [PARAM] alıp: ... tamamdır.`
+        if slice.len() >= 6
+            && is_kw(&slice[slice.len() - 1], "alıp")
+            && let Some(bir_pos) = slice.iter().position(|t| is_kw(t, "bir"))
+            && bir_pos + 2 < slice.len()
+            && is_kw(&slice[bir_pos + 1], "iş")
+            && is_kw(&slice[bir_pos + 2], "olarak")
+        {
+            match parse_closure_colon_header(slice, open_span) {
+                Ok((var_name, is_const, is_update, params)) => {
+                    self.pos = term + 1;
+                    let body = self.block();
+                    let end_span = self.expect_tamamdir(open_span);
+                    let closure_expr = Expr {
+                        kind: ExprKind::Closure {
+                            params,
+                            body: ClosureBody::Block(body),
+                        },
+                        span: open_span.to(end_span),
+                    };
+                    let kind = if is_update {
+                        StmtKind::Update {
+                            name: var_name,
+                            value: closure_expr,
+                        }
+                    } else {
+                        StmtKind::Define {
+                            name: var_name,
+                            value: closure_expr,
+                            is_const,
+                        }
+                    };
+                    return Some(Stmt {
+                        kind,
+                        span: open_span.to(end_span),
+                    });
+                }
+                Err(d) => {
+                    self.diags.push(d);
+                    self.pos = term + 1;
+                    self.skip_block_body();
+                    return None;
+                }
+            }
+        }
+
         // `İFADE eşle:`
         if slice.len() >= 2 && is_kw(&slice[slice.len() - 1], "eşle") {
             let scrutinee = match parse_value(&slice[..slice.len() - 1], open_span) {
@@ -1923,6 +1969,9 @@ impl<'a> Parser<'a> {
             });
         }
         if is_kw(last_tok, "tut") {
+            if let Some(res) = self.try_list_higher_order_statement(first, last, span) {
+                return res;
+            }
             // `veritabanına "uygulama.db" dosyası üzerinden bağlan, bağlantıyı AD olarak aklında tut.`
             if is_kw(&self.toks[first], "veritabanına")
                 && self.toks[first..=last].iter().any(|t| is_kw(t, "bağlan"))
@@ -3690,6 +3739,130 @@ impl<'a> Parser<'a> {
         Some((var, module, enum_type, variant))
     }
 
+    fn try_list_higher_order_statement(
+        &self,
+        first: usize,
+        last: usize,
+        span: Span,
+    ) -> Option<PResult<Stmt>> {
+        // `LİSTEYİ [INIT başlangıcıyla] CLOSURE ile süz|dönüştür|katla, sonucu AD olarak aklında tut.`
+        let mut depth = 0i32;
+        let mut comma_pos = None;
+        for (i, tok) in self.toks.iter().enumerate().take(last + 1).skip(first) {
+            match tok.kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                TokKind::Comma if depth == 0 => comma_pos = Some(i),
+                _ => {}
+            }
+        }
+        let cp = comma_pos?;
+        let tail = &self.toks[cp + 1..=last];
+        if tail.len() != 5
+            || !is_kw(&tail[0], "sonucu")
+            || !is_kw(&tail[2], "olarak")
+            || !is_kw(&tail[3], "aklında")
+            || !is_kw(&tail[4], "tut")
+        {
+            return None;
+        }
+        if cp <= first + 2 {
+            return None;
+        }
+        let verb_tok = &self.toks[cp - 1];
+        let is_filter = is_kw(verb_tok, "süz");
+        let is_map = is_kw(verb_tok, "dönüştür");
+        let is_fold = is_kw(verb_tok, "katla");
+        if !is_filter && !is_map && !is_fold {
+            return None;
+        }
+        let result_var = match parse_ident(&tail[1]) {
+            Ok(id) => id,
+            Err(e) => return Some(Err(e)),
+        };
+        let target = match parse_word_ref(&self.toks[first]) {
+            Ok(w) => w,
+            Err(e) => return Some(Err(e)),
+        };
+        // Sondaki `ile` anahtarını derinlik 0'da bul
+        let mut depth = 0i32;
+        let mut ile_pos = None;
+        for (i, tok) in self.toks.iter().enumerate().take(cp - 1).skip(first + 1) {
+            match tok.kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                TokKind::Word(_) if depth == 0 && is_kw(tok, "ile") => ile_pos = Some(i),
+                _ => {}
+            }
+        }
+        let Some(ip) = ile_pos else {
+            return Some(Err(perr(
+                "K0291",
+                verb_tok.span,
+                "`süz` / `dönüştür` / `katla` öncesinde `ile` yazmalısın.",
+            )));
+        };
+
+        if is_fold {
+            let mut depth = 0i32;
+            let mut bas_pos = None;
+            for (i, tok) in self.toks.iter().enumerate().take(ip).skip(first + 1) {
+                match tok.kind {
+                    TokKind::LParen | TokKind::LBracket => depth += 1,
+                    TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                    TokKind::Word(_) if depth == 0 && is_kw(tok, "başlangıcıyla") => {
+                        bas_pos = Some(i);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(bp) = bas_pos else {
+                return Some(Err(perr(
+                    "K0291",
+                    verb_tok.span,
+                    "`katla` için başlangıç değerini `<değer> başlangıcıyla` şeklinde belirtmelisin.",
+                )));
+            };
+            let init = match parse_value(&self.toks[first + 1..bp], self.toks[bp].span) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            let folder = match parse_value(&self.toks[bp + 1..ip], self.toks[ip].span) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            return Some(Ok(Stmt {
+                kind: StmtKind::ListFold {
+                    target,
+                    init,
+                    folder,
+                    result_var,
+                },
+                span,
+            }));
+        }
+
+        let fn_expr = match parse_value(&self.toks[first + 1..ip], self.toks[ip].span) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let kind = if is_filter {
+            StmtKind::ListFilter {
+                target,
+                pred: fn_expr,
+                result_var,
+            }
+        } else {
+            StmtKind::ListMap {
+                target,
+                mapper: fn_expr,
+                result_var,
+            }
+        };
+        Some(Ok(Stmt { kind, span }))
+    }
+
     fn find_fat_arrow_head(&self, from: usize) -> Option<usize> {
         let mut depth = 0i32;
         for (i, tok) in self.toks.iter().enumerate().skip(from) {
@@ -4412,6 +4585,7 @@ impl<'a> ExprParser<'a> {
                         };
                     }
                 }
+                TokKind::Word(_) if depth == 1 && is_kw(&self.t[j], "alıp") => return false,
                 _ => {}
             }
         }
@@ -5191,6 +5365,62 @@ impl<'a> ExprParser<'a> {
                 Ok(e)
             }
             TokKind::Word(w) => {
+                // `bir iş olarak PARAM alıp İFADE sonucunu veren iş`
+                if is_kw(t, "bir")
+                    && self.t.get(self.i + 1).is_some_and(|x| is_kw(x, "iş"))
+                    && self.t.get(self.i + 2).is_some_and(|x| is_kw(x, "olarak"))
+                {
+                    let mut depth = 0i32;
+                    let mut alip_idx = None;
+                    for (k, tok) in self.t.iter().enumerate().skip(self.i + 3) {
+                        match tok.kind {
+                            TokKind::LParen | TokKind::LBracket => depth += 1,
+                            TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                            TokKind::Word(_) if depth == 0 && is_kw(tok, "alıp") => {
+                                alip_idx = Some(k);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some(alip) = alip_idx else {
+                        return Err(perr(
+                            "K0291",
+                            t.span,
+                            "`bir iş olarak ...` ifadesinde `alıp` anahtar sözcüğü eksik.",
+                        ));
+                    };
+                    let p_sp = t.span.to(self.t[alip].span);
+                    let params = parse_closure_params(&self.t[self.i + 3..alip], p_sp)?;
+                    self.i = alip + 1;
+                    let body_expr = self.cond_or(false)?;
+                    if !self.peek().is_some_and(|x| is_kw(x, "sonucunu"))
+                        || !self.t.get(self.i + 1).is_some_and(|x| is_kw(x, "veren"))
+                        || !self.t.get(self.i + 2).is_some_and(|x| is_kw(x, "iş"))
+                    {
+                        return Err(perr(
+                            "K0291",
+                            body_expr.span,
+                            "Tek satırlı anonim iş `... sonucunu veren iş` ile bitmelidir.",
+                        ));
+                    }
+                    let end_sp = self.t[self.i + 2].span;
+                    self.i += 3;
+                    return Ok(mk(
+                        ExprKind::Closure {
+                            params,
+                            body: ClosureBody::Single(Box::new(body_expr)),
+                        },
+                        t.span.to(end_sp),
+                    ));
+                }
+                // `AD işi` (birinci sınıf iş değeri)
+                if self.t.get(self.i + 1).is_some_and(|x| is_kw(x, "işi")) {
+                    let id = parse_ident(t)?;
+                    let end_sp = self.t[self.i + 1].span;
+                    self.i += 2;
+                    return Ok(mk(ExprKind::FuncRef(id), t.span.to(end_sp)));
+                }
                 if matches!(
                     self.t.get(self.i + 1).map(|x| &x.kind),
                     Some(TokKind::ColonColon | TokKind::LBracket)
@@ -5448,6 +5678,51 @@ impl<'a> ExprParser<'a> {
             }
             TokKind::LParen => {
                 let open = t.span;
+                // Kısa koleksiyon closure'ı: `(PARAM alıp İFADE)`
+                let mut depth = 0i32;
+                let mut alip_idx = None;
+                let mut close_idx = None;
+                for (k, tok) in self.t.iter().enumerate().skip(self.i + 1) {
+                    match tok.kind {
+                        TokKind::LParen | TokKind::LBracket => depth += 1,
+                        TokKind::RParen => {
+                            if depth == 0 {
+                                close_idx = Some(k);
+                                break;
+                            }
+                            depth -= 1;
+                        }
+                        TokKind::RBracket => depth = (depth - 1).max(0),
+                        TokKind::Word(_)
+                            if depth == 0 && is_kw(tok, "alıp") && alip_idx.is_none() =>
+                        {
+                            alip_idx = Some(k);
+                        }
+                        _ => {}
+                    }
+                }
+                if let (Some(alip), Some(close_i)) = (alip_idx, close_idx) {
+                    let p_sp = open.to(self.t[alip].span);
+                    let params = parse_closure_params(&self.t[self.i + 1..alip], p_sp)?;
+                    self.i = alip + 1;
+                    let body_expr = self.cond_or(false)?;
+                    if self.i != close_i {
+                        return Err(perr(
+                            "K0291",
+                            self.t[close_i].span,
+                            "Kısa anonim iş `(x alıp İFADE)` biçiminde tek bir ifade içermelidir.",
+                        ));
+                    }
+                    let sp = open.to(self.t[close_i].span);
+                    self.i = close_i + 1;
+                    return Ok(mk(
+                        ExprKind::Closure {
+                            params,
+                            body: ClosureBody::Single(Box::new(body_expr)),
+                        },
+                        sp,
+                    ));
+                }
                 self.i += 1;
                 let inner = self.cond_or(false)?;
                 match self.peek() {
@@ -5863,6 +6138,123 @@ fn is_field_chain_stop(tok: &Token) -> bool {
     }
 }
 
+fn parse_closure_colon_header(
+    slice: &[Token],
+    span: Span,
+) -> PResult<(Ident, bool, bool, Vec<ClosureParam>)> {
+    let mut i = 0usize;
+    let mut is_const = false;
+    let mut has_mut = false;
+    if is_kw(&slice[i], "sabit") {
+        is_const = true;
+        i += 1;
+    } else if is_kw(&slice[i], "değişken") {
+        has_mut = true;
+        i += 1;
+    }
+    if i >= slice.len() {
+        return Err(perr(
+            "K0291",
+            span,
+            "Anonim iş tanımında değişken adı eksik.",
+        ));
+    }
+    let var_name = parse_ident(&slice[i])?;
+    i += 1;
+    if i < slice.len() && matches!(slice[i].kind, TokKind::Comma) {
+        i += 1;
+    }
+    let mut is_update = false;
+    if i < slice.len() && is_kw(&slice[i], "artık") {
+        if is_const || has_mut {
+            return Err(perr(
+                "K0208",
+                slice[i].span,
+                "Yeni tanımlamada `artık` kullanamazsın.",
+            ));
+        }
+        is_update = true;
+        i += 1;
+        if i < slice.len() && matches!(slice[i].kind, TokKind::Comma) {
+            i += 1;
+        }
+    }
+    if i + 2 >= slice.len()
+        || !is_kw(&slice[i], "bir")
+        || !is_kw(&slice[i + 1], "iş")
+        || !is_kw(&slice[i + 2], "olarak")
+    {
+        return Err(perr(
+            "K0291",
+            span,
+            "Çok satırlı anonim iş `AD bir iş olarak PARAM alıp:` biçiminde başlamalıdır.",
+        ));
+    }
+    let params = parse_closure_params(&slice[i + 3..slice.len() - 1], span)?;
+    Ok((var_name, is_const, is_update, params))
+}
+
+fn parse_closure_params(toks: &[Token], span: Span) -> PResult<Vec<ClosureParam>> {
+    if toks.is_empty() || (toks.len() == 1 && is_kw(&toks[0], "boş")) {
+        return Ok(Vec::new());
+    }
+    let mut chunks: Vec<&[Token]> = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    for i in 0..=toks.len() {
+        let is_sep = i < toks.len()
+            && depth == 0
+            && (matches!(toks[i].kind, TokKind::Comma) || is_kw(&toks[i], "ve"));
+        if i == toks.len() || is_sep {
+            let ch = &toks[start..i];
+            if ch.is_empty() {
+                return Err(perr(
+                    "K0291",
+                    span,
+                    "Anonim iş parametre listesinde boş öğe var.",
+                ));
+            }
+            chunks.push(ch);
+            start = i + 1;
+        } else {
+            match toks[i].kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+    }
+    let mut params = Vec::with_capacity(chunks.len());
+    let mut seen = std::collections::HashSet::new();
+    for ch in chunks {
+        let name = parse_ident(&ch[0])?;
+        if !seen.insert(name.key.clone()) {
+            return Err(perr(
+                "K0261",
+                name.span,
+                format!("`{}` parametresi birden fazla kez yazılmış.", name.text),
+            ));
+        }
+        let ty = if ch.len() >= 2 {
+            let sp = ch[1].span.to(ch[ch.len() - 1].span);
+            Some(parse_type_expr(&ch[1..], sp)?)
+        } else {
+            None
+        };
+        let sp = ch[0].span.to(ch[ch.len() - 1].span);
+        params.push(ClosureParam { name, ty, span: sp });
+    }
+    // `a ve b tam sayı` gibi paylaşılan türleri geriye doğru yay
+    for i in (0..params.len().saturating_sub(1)).rev() {
+        if params[i].ty.is_none()
+            && let Some(next_ty) = params[i + 1].ty.clone()
+        {
+            params[i].ty = Some(next_ty);
+        }
+    }
+    Ok(params)
+}
+
 fn parse_type_arg_list(inner: &[Token], span: Span) -> PResult<Vec<TypeExpr>> {
     if inner.is_empty() {
         return Err(perr("K0297", span, "Tür argümanı listesi boş olamaz."));
@@ -5929,6 +6321,43 @@ fn parse_type_expr(toks: &[Token], span: Span) -> PResult<TypeExpr> {
         let k = parse_type_expr(&toks[..arrow_pos], span)?;
         let v = parse_type_expr(&toks[arrow_pos + 1..toks.len() - 1], span)?;
         return Ok(TypeExpr::Sozluk(Box::new(k), Box::new(v)));
+    }
+    if toks.len() >= 3
+        && matches!(toks[0].kind, TokKind::LParen)
+        && matches!(toks[toks.len() - 1].kind, TokKind::RParen)
+    {
+        let inner = &toks[1..toks.len() - 1];
+        let mut depth = 0i32;
+        let mut arrow_pos = None;
+        for (k, tok) in inner.iter().enumerate() {
+            match tok.kind {
+                TokKind::LParen | TokKind::LBracket => depth += 1,
+                TokKind::RParen | TokKind::RBracket => depth = (depth - 1).max(0),
+                TokKind::Arrow if depth == 0 => {
+                    arrow_pos = Some(k);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(ap) = arrow_pos {
+            let params = if ap == 0 {
+                Vec::new()
+            } else {
+                parse_type_arg_list(&inner[..ap], span)?
+            };
+            let ret_slice = &inner[ap + 1..];
+            let ret = if ret_slice.len() == 1 && is_kw(&ret_slice[0], "yok") {
+                None
+            } else {
+                let r_sp = ret_slice
+                    .first()
+                    .and_then(|f| ret_slice.last().map(|l| f.span.to(l.span)))
+                    .unwrap_or(span);
+                Some(Box::new(parse_type_expr(ret_slice, r_sp)?))
+            };
+            return Ok(TypeExpr::Func { params, ret });
+        }
     }
     if toks.len() >= 4
         && matches!(toks[1].kind, TokKind::LBracket)
