@@ -254,3 +254,27 @@ fn esle_desen_ayristirma_ve_hatalar() {
     );
     err_code("x eşle:\n    Şekil::Nokta =>\ntamamdır.", "K0299");
 }
+
+#[test]
+fn secenek_ve_sonuc_ayristirma() {
+    ok(r#"
+        s1 Seçenek::Var(42) olsun.
+        s2 Seçenek[tam sayı]::Yok olsun.
+        r1 Sonuç[tam sayı, metin]::Başarılı(10) olsun.
+        r2 Sonuç[Seçenek[tam sayı], metin]::Başarısız("hata") olsun.
+
+        s1 eşle:
+            Seçenek::Var(x) =>
+                x de.
+            Seçenek::Yok =>
+                "yok" de.
+        tamamdır.
+
+        r1 eşle:
+            Sonuç[tam sayı, metin]::Başarılı(d) =>
+                d de.
+            Sonuç::Başarısız(h) =>
+                h de.
+        tamamdır.
+    "#);
+}
