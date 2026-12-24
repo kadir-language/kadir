@@ -191,6 +191,38 @@ pub struct IfArm {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MatchFieldPat {
+    pub field_name: Option<Ident>,
+    pub pattern: Pattern,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternKind {
+    Wildcard,
+    Bind(Ident),
+    EnumVariant {
+        module: Option<Ident>,
+        enum_type: Ident,
+        variant: Ident,
+        args: Vec<MatchFieldPat>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
@@ -229,6 +261,11 @@ pub enum StmtKind {
     If {
         arms: Vec<IfArm>,
         otherwise: Option<Vec<Stmt>>,
+    },
+    /// `İFADE eşle: DESEN => DEYİMLER ... tamamdır.`
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
     },
     /// `İFADE kere şunu yap: … tamamdır.`
     RepeatCount {
