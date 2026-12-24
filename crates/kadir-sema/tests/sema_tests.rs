@@ -487,3 +487,82 @@ tamamdır.
         "K0304",
     );
 }
+
+#[test]
+fn asama12d_secenek_ve_sonuc() {
+    // Olumlu: Seçenek[T], Sonuç[T, H], kayıt alanı ve iç içe eşle
+    let ok_src = r#"
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+tamamdır.
+
+kişi diye bir tür tanımla:
+    ad metin türünde olsun.
+    notlar Seçenek[tam sayı] türünde olsun.
+tamamdır.
+
+s1 Seçenek::Var(42) olsun.
+s2 Seçenek[tam sayı]::Yok olsun.
+s3 Seçenek::Var(Şekil::Daire(2.5)) olsun.
+
+k1 diye bir kişi oluştur:
+    ad'ı "Kadir" olsun.
+    notlar'ı s1 olsun.
+tamamdır.
+
+s1 eşle:
+    Seçenek::Var(d) =>
+        d de.
+    Seçenek::Yok =>
+        0 de.
+tamamdır.
+
+s3 eşle:
+    Seçenek::Var(Şekil::Daire(r)) =>
+        r de.
+    Seçenek::Var(Şekil::Nokta) =>
+        0.0 de.
+    Seçenek::Yok =>
+        -1.0 de.
+tamamdır.
+
+r1 Sonuç[tam sayı, metin]::Başarılı(100) olsun.
+r2 Sonuç[tam sayı, metin]::Başarısız("geçersiz") olsun.
+r1 eşle:
+    Sonuç::Başarılı(v) =>
+        v de.
+    Sonuç::Başarısız(h) =>
+        h de.
+tamamdır.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let parsed = kadir_syntax::parse(&sm.text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let checked = kadir_sema::check(&parsed.program, &sm);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+
+    // Olumsuz: Seçenek::Yok eksikliği (K0387)
+    sema_err(
+        "s Seçenek::Var(1) olsun.\ns eşle:\n    Seçenek::Var(x) => x de.\ntamamdır.",
+        "K0387",
+    );
+
+    // Olumsuz: Sonuç::Başarısız eksikliği (K0387)
+    sema_err(
+        "r Sonuç[tam sayı, metin]::Başarılı(1) olsun.\nr eşle:\n    Sonuç::Başarılı(x) => x de.\ntamamdır.",
+        "K0387",
+    );
+
+    // Olumsuz: yanlış tür argümanı sayısı (K0388)
+    sema_err("s Seçenek[tam sayı, metin]::Yok olsun.", "K0388");
+
+    // Olumsuz: çıkarılamayan Seçenek::Yok (K0389)
+    sema_err("s Seçenek::Yok olsun.", "K0389");
+
+    // Olumsuz: tür argümanı uyuşmazlığı (K0382)
+    sema_err(
+        "s Seçenek::Var(1) olsun.\ns eşle:\n    Seçenek[metin]::Var(x) => x de.\n    Seçenek[metin]::Yok => \"y\" de.\ntamamdır.",
+        "K0382",
+    );
+}
