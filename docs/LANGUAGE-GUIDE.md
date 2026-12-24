@@ -332,4 +332,4 @@ tamamdır.
   - Tırnaksız tireli paket adları (`ornek-matematik kütüphanesini kullan.`) sözdizimi hatası (`K0301`) verir.
   - Doğrudan `kadir.toml` bağımlılığı olmayan geçişli paketler ve paketin `[moduller]` bölümünde açıkça bildirilmeyen alt modüller reddedilir.
   - `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI komutları Aşama 9G ile tamamlanmıştır (üretim deposu ve anahtarı henüz bulunmadığından çevrimiçi akışlar yerel HTTPS test deposuyla doğrulanmıştır; üretim bağlantısı kapalı tutulur).
-- **Diğer ertelenenler:** `seçenek` / `sonuç` birleşik türleri ve sınıf/trait yapıları sonraki aşamalara bırakılmıştır.
+- **Diğer ertelenenler:** Closure'lar (12E) ile kullanıcı tanımlı genel türler (`durum[T]`, `tür[T]`, `iş[T]`) ve özellik/trait yapıları (12F) sonraki alt aşamalara bırakılmıştır (`Seçenek[T]` ve `Sonuç[T, H]` yerleşik parametrik ADT çekirdeği olarak 12D'de uygulanmıştır).
