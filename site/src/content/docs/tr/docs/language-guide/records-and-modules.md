@@ -39,3 +39,20 @@ tamamdır.
 ```
 
 Durum türleri parametresiz ve veri taşıyan seçenekleri, iç içe durumları, kayıt alanlarını, liste/sözlükleri, yapısal eşitliği ve modül dışa aktarımını (`Şekil türünü dışarıya aç.`) destekler.
+
+## Desen Eşleme (`eşle`)
+
+```kadir title="esleme.ak"
+şekil eşle:
+    Şekil::Nokta =>
+        "Nokta" de.
+    Şekil::Daire(r) =>
+        r de.
+    Şekil::Dikdörtgen(genişlik: g, yükseklik: y) =>
+        g * y de.
+    _ =>
+        "Diğer" de.
+tamamdır.
+```
+
+Derleyici, **eksiksiz durum kontrolü (exhaustiveness)** ve **ulaşılabilirlik (reachability)** denetimini derleme zamanında yapar; eksik seçenekleri adıyla bildirir ve ulaşılamayan kolları reddeder. Her kol, deterministik RC + COW temizliğiyle izole bir kapsama sahiptir.
