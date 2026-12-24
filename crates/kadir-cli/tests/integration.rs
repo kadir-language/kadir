@@ -2764,3 +2764,207 @@ lk2_l2'nin eleman sayısı de.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn asama12f_b_genel_isler_native_ve_sizinti_yok() {
+    let dir = std::env::temp_dir().join("kadir_12f_b_native_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ak = dir.join("genel_isler.ak");
+    let exe = dir.join("genel_isler");
+
+    std::fs::write(
+        &ak,
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+Çift[A, B] diye bir tür tanımla:
+    ilk A türünde olsun.
+    ikinci B türünde olsun.
+tamamdır.
+
+durum BağlıListe[T]:
+    ListeBos
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+kutula[T] diye bir iş oluştur:
+    x T değeri al.
+    k diye bir Kutu[T] oluştur:
+        değer x olsun.
+        etiket "oto" olsun.
+    tamamdır.
+    k sonucunu geri ver.
+tamamdır.
+
+aynı_mı[T] diye bir iş oluştur:
+    birinci T değeri ve ikinci T değeri al.
+    birinci ikinci'ye eşit sonucunu geri ver.
+tamamdır.
+
+kopyala_liste[T] diye bir iş oluştur:
+    girdi T listesi al.
+    girdi'yi (öğe alıp öğe) ile dönüştür, sonucu yeni_liste olarak aklında tut.
+    yeni_liste sonucunu geri ver.
+tamamdır.
+
+kutudan_seceneğe[T] diye bir iş oluştur:
+    k Kutu[T] değeri al.
+    Seçenek[T]::Var(k'nin değer) sonucunu geri ver.
+tamamdır.
+
+çiftle[A, B] diye bir iş oluştur:
+    a A değeri ve b B değeri al.
+    c diye bir Çift[A, B] oluştur:
+        ilk a olsun.
+        ikinci b olsun.
+    tamamdır.
+    c sonucunu geri ver.
+tamamdır.
+
+bos_secenek[T] diye bir iş oluştur:
+    Seçenek[T]::Yok sonucunu geri ver.
+tamamdır.
+
+sonuc_sar[T] diye bir iş oluştur:
+    x T değeri al.
+    Sonuç[T, metin]::Başarılı(x) sonucunu geri ver.
+tamamdır.
+
+cift_kutula[T] diye bir iş oluştur:
+    x T değeri al.
+    kutula işini x ile yap, sonucu ic olarak aklında tut.
+    kutula işini ic ile yap, sonucu dis olarak aklında tut.
+    dis sonucunu geri ver.
+tamamdır.
+
+liste_uzunluk[T] diye bir iş oluştur:
+    bl BağlıListe[T] değeri al.
+    bl eşle:
+        BağlıListe::ListeBos =>
+            0 sonucunu geri ver.
+        BağlıListe::Dugum(_, kuyruk) =>
+            liste_uzunluk işini kuyruk ile yap, sonucu alt olarak aklında tut.
+            1 + alt sonucunu geri ver.
+    tamamdır.
+tamamdır.
+
+uygula_genel[T, U] diye bir iş oluştur:
+    f (T -> U) değeri ve x T değeri al.
+    f işini x ile yap, sonucu s olarak aklında tut.
+    s sonucunu geri ver.
+tamamdır.
+
+kapama_uret[T] diye bir iş oluştur:
+    sabit_deger T değeri al.
+    bir iş olarak y tam sayı alıp sabit_deger sonucunu veren iş sonucunu geri ver.
+tamamdır.
+
+kutula işini 42 ile yap, sonucu k_tam olarak aklında tut.
+k_tam'ın değeri de.
+
+kutula işini "merhaba" ile yap, sonucu k_metin olarak aklında tut.
+k_metin'in değeri de.
+
+aynı_mı işini 10 ve 10 ile yap, sonucu e1 olarak aklında tut.
+e1 de.
+aynı_mı işini "a" ve "b" ile yap, sonucu e2 olarak aklında tut.
+e2 de.
+
+orijinal [1, 2, 3] olsun.
+kopyala_liste işini orijinal ile yap, sonucu kopya olarak aklında tut.
+kopya'ya 4 ekle.
+orijinal'in eleman sayısı de.
+kopya'nın eleman sayısı de.
+
+kutudan_seceneğe işini k_tam ile yap, sonucu sec1 olarak aklında tut.
+sec1 eşle:
+    Seçenek::Var(v) =>
+        v de.
+    Seçenek::Yok =>
+        0 de.
+tamamdır.
+
+bos_secenek[tam sayı] işini yap, sonucu sec2 olarak aklında tut.
+sec2 eşle:
+    Seçenek::Var(v) =>
+        v de.
+    Seçenek::Yok =>
+        -1 de.
+tamamdır.
+
+sonuc_sar işini 88 ile yap, sonucu sr1 olarak aklında tut.
+sr1 eşle:
+    Sonuç::Başarılı(v) =>
+        v de.
+    Sonuç::Başarısız(h) =>
+        h de.
+tamamdır.
+
+çiftle işini 7 ve "yedi" ile yap, sonucu cf1 olarak aklında tut.
+cf1'in ikinci de.
+
+cift_kutula işini 55 ile yap, sonucu ck1 olarak aklında tut.
+ck1'in değeri'nin değeri de.
+
+bl BağlıListe[tam sayı]::Dugum(1, BağlıListe[tam sayı]::Dugum(2, BağlıListe[tam sayı]::Dugum(3, BağlıListe[tam sayı]::ListeBos))) olsun.
+liste_uzunluk işini bl ile yap, sonucu bl_uz olarak aklında tut.
+bl_uz de.
+
+uygula_genel işini (n tam sayı alıp n * 3) ve 11 ile yap, sonucu ug1 olarak aklında tut.
+ug1 de.
+
+f_kutu kutula[tam sayı] işi olsun.
+f_kutu işini 91 ile yap, sonucu fk_res olarak aklında tut.
+fk_res'in değeri de.
+
+sayilar [5, 6] olsun.
+sayilar'ı kutula işi ile dönüştür, sonucu kutular olarak aklında tut.
+k_ilk kutular[1] olsun.
+k_ilk'in değeri de.
+
+kapama_uret işini "kalıcı" ile yap, sonucu kap1 olarak aklında tut.
+kap1 işini 0 ile yap, sonucu kap_res olarak aklında tut.
+kap_res de.
+
+şunu dene:
+    k_hata kutula[tam sayı] işi olsun.
+    bölüm 10 / 0 olsun.
+bir hata çıkarsa, hatayı sorun olarak aklında tut:
+    "temiz" de.
+tamamdır.
+"bitti" de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        out.trim(),
+        "42\nmerhaba\ndoğru\nyanlış\n3\n4\n42\n-1\n88\nyedi\n55\n3\n33\n91\n5\nkalıcı\ntemiz\nbitti"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
