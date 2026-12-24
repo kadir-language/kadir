@@ -3,7 +3,8 @@
 use crate::*;
 use kadir_diagnostics::SourceMap;
 use kadir_sema::{
-    TBin, TExpr, TExprKind, TProgram, TStmt, TStmtKind, TTemplatePart, Ty as STy, VarId,
+    TBin, TExpr, TExprKind, TMatchArm, TPattern, TPatternKind, TProgram, TStmt, TStmtKind,
+    TTemplatePart, Ty as STy, VarId,
 };
 use kadir_syntax::ast::CmpOp;
 use std::collections::HashMap;
@@ -284,6 +285,109 @@ impl<'a> Lower<'a> {
         self.cur = ok_b;
     }
 
+    fn lower_match(&mut self, scrutinee: &TExpr, arms: &[TMatchArm]) {
+        let scrut_reg = self.expr(scrutinee);
+        let scrut_ty = ir_ty(&scrutinee.ty);
+        self.push_scope();
+        let scrut_loc = self.local(scrut_ty);
+        self.store_local(scrut_loc, scrut_reg);
+        if scrut_ty.is_heap() {
+            self.heap_scopes.last_mut().unwrap().push(scrut_loc);
+        }
+
+        let join_b = self.new_block();
+        for arm in arms {
+            let next_arm_b = self.new_block();
+            let arm_match_b = self.new_block();
+
+            let s_val = self.reg(scrut_ty);
+            self.emit(Inst::Load {
+                dst: s_val,
+                local: scrut_loc,
+            });
+            let mut bindings = Vec::new();
+            self.lower_pattern_test(&arm.pattern, s_val, next_arm_b, &mut bindings);
+            self.set_term(Term::Jump(BlockId(arm_match_b as u32)));
+
+            self.cur = arm_match_b;
+            self.push_scope();
+            for (var_id, val_reg, v_ty) in bindings {
+                if v_ty.is_heap() {
+                    self.emit(Inst::Retain { ptr: val_reg });
+                }
+                let loc = Local(var_id.0);
+                self.store_local(loc, val_reg);
+                if v_ty.is_heap() {
+                    self.heap_scopes.last_mut().unwrap().push(loc);
+                }
+            }
+            self.stmts(&arm.body);
+            self.release_top_scope();
+            self.set_term(Term::Jump(BlockId(join_b as u32)));
+
+            self.cur = next_arm_b;
+        }
+        self.set_term(Term::Jump(BlockId(join_b as u32)));
+        self.cur = join_b;
+        self.release_top_scope();
+    }
+
+    fn lower_pattern_test(
+        &mut self,
+        pat: &TPattern,
+        val_reg: Reg,
+        fail_b: usize,
+        bindings: &mut Vec<(VarId, Reg, Ty)>,
+    ) {
+        match &pat.kind {
+            TPatternKind::Wildcard => {}
+            TPatternKind::Bind { var, ty } => {
+                bindings.push((*var, val_reg, ir_ty(ty)));
+            }
+            TPatternKind::EnumVariant { tag, fields, .. } => {
+                let tag_reg = self.reg(Ty::I64);
+                self.emit(Inst::EnumTag {
+                    dst: tag_reg,
+                    enum_val: val_reg,
+                });
+                let want_tag = self.reg(Ty::I64);
+                self.emit(Inst::ConstI {
+                    dst: want_tag,
+                    v: *tag as i64,
+                });
+                let cond = self.reg(Ty::Bool);
+                self.emit(Inst::Cmp {
+                    dst: cond,
+                    op: CmpKind::Eq,
+                    ty: Ty::I64,
+                    a: tag_reg,
+                    b: want_tag,
+                });
+                let ok_b = self.new_block();
+                self.set_term(Term::Branch {
+                    cond,
+                    then_: BlockId(ok_b as u32),
+                    else_: BlockId(fail_b as u32),
+                });
+                self.cur = ok_b;
+                for (fidx, fty, sub_pat) in fields {
+                    if matches!(sub_pat.kind, TPatternKind::Wildcard) {
+                        continue;
+                    }
+                    let f_ir_ty = ir_ty(fty);
+                    let f_reg = self.reg(f_ir_ty);
+                    self.emit(Inst::EnumField {
+                        dst: f_reg,
+                        enum_val: val_reg,
+                        field_idx: *fidx,
+                        field_ty: f_ir_ty,
+                    });
+                    self.lower_pattern_test(sub_pat, f_reg, fail_b, bindings);
+                }
+            }
+        }
+    }
+
     fn scoped_stmts(&mut self, ss: &[TStmt]) {
         self.push_scope();
         self.stmts(ss);
@@ -440,6 +544,9 @@ impl<'a> Lower<'a> {
                 }
                 self.set_term(Term::Jump(BlockId(join as u32)));
                 self.cur = join;
+            }
+            TStmtKind::Match { scrutinee, arms } => {
+                self.lower_match(scrutinee, arms);
             }
             TStmtKind::RepeatCount { count, body } => {
                 let n_reg = self.expr(count);
