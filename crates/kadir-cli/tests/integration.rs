@@ -2208,3 +2208,98 @@ tamamdır.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uctan_uca_secenek_ve_sonuc_elf() {
+    let dir = std::env::temp_dir().join(format!(
+        "kadir_secenek_sonuc_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let ak = dir.join("ana.ak");
+    let exe = dir.join("ana_exe");
+    std::fs::write(
+        &ak,
+        r#"
+güvenli_böl diye bir iş oluştur: a ve b sayıları al.
+    b 0'a eşit mi? öyleyse:
+        Sonuç[tam sayı, metin]::Başarısız("sıfıra bölünemez") sonucunu geri ver.
+    tamamdır.
+    Sonuç[tam sayı, metin]::Başarılı(a // b) sonucunu geri ver.
+tamamdır.
+
+ikiye_katla_secenek diye bir iş oluştur: s sayıyı al.
+    s eşle:
+        Seçenek::Var(v) =>
+            Seçenek::Var(v * 2) sonucunu geri ver.
+        Seçenek::Yok =>
+            Seçenek[tam sayı]::Yok sonucunu geri ver.
+    tamamdır.
+    Seçenek[tam sayı]::Yok sonucunu geri ver.
+tamamdır.
+
+s1 Seçenek::Var(21) olsun.
+s2 Seçenek[tam sayı]::Yok olsun.
+
+ikiye_katla_secenek işini s1 ile yap, sonucu d1 olarak aklında tut.
+ikiye_katla_secenek işini s2 ile yap, sonucu d2 olarak aklında tut.
+
+d1 eşle:
+    Seçenek::Var(x) =>
+        x de.
+    Seçenek::Yok =>
+        -1 de.
+tamamdır.
+
+d2 eşle:
+    Seçenek::Var(x) =>
+        x de.
+    Seçenek::Yok =>
+        -1 de.
+tamamdır.
+
+güvenli_böl işini 20 ve 4 ile yap, sonucu r1 olarak aklında tut.
+güvenli_böl işini 20 ve 0 ile yap, sonucu r2 olarak aklında tut.
+
+sonuçlar [r1, r2] olsun.
+sonuçlar'ın her birini r olarak aklında tut:
+    r eşle:
+        Sonuç::Başarılı(v) =>
+            v de.
+        Sonuç::Başarısız(h) =>
+            h de.
+    tamamdır.
+tamamdır.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "42\n-1\n5\nsıfıra bölünemez");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
