@@ -120,8 +120,11 @@ pub enum ExprKind {
         chain: Vec<WordRef>,
     },
     /// `[MODÜL::]DURUM::VARYANT[(arg1, ...)]`
-    /// `AD işi` (birinci sınıf iş değeri)
-    FuncRef(Ident),
+    /// `AD[T] işi` (birinci sınıf iş değeri)
+    FuncRef {
+        name: Ident,
+        type_args: Vec<TypeExpr>,
+    },
     /// `bir iş olarak PARAM_LİSTESİ alıp ...`
     Closure {
         params: Vec<ClosureParam>,
@@ -271,6 +274,12 @@ pub enum AskKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct FuncParam {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
     /// `[sabit|değişken] AD İFADE olsun.` — yalnızca yeni değişken.
     Define {
@@ -381,16 +390,18 @@ pub enum StmtKind {
         target: Ident,
         kind: AskKind,
     },
-    /// `AD diye bir iş oluştur: [P1 ve P2 sayıları al.] ... tamamdır.`
+    /// `AD[T, H] diye bir iş oluştur: [P1 T değeri al.] ... tamamdır.`
     FuncDef {
         name: Ident,
-        params: Vec<Ident>,
+        type_params: Vec<Ident>,
+        params: Vec<FuncParam>,
         body: Vec<Stmt>,
     },
-    /// `[MODÜL kütüphanesindeki] AD işini [A1 ve A2 ile] yap[, sonucu X olarak aklında tut].`
+    /// `[MODÜL kütüphanesindeki] AD[T] işini [A1 ve A2 ile] yap[, sonucu X olarak aklında tut].`
     FuncCall {
         module: Option<Ident>,
         name: Ident,
+        type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
         /// `Some((hedef_ad, yeni_mi))`: şimdilik `sonucu X olarak aklında tut` her zaman yeni veya varsa günceller?
         /// Dil kılavuzu: `sonucu X olarak aklında tut` (yeni değişken; varsa `artık` olmadan HATA veya güncelleme: D-02 uyumu -> yeni değişken).
