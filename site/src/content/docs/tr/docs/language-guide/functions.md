@@ -37,3 +37,21 @@ onluklar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklın
 
 - **Biçimler:** tek satırlı (`bir iş olarak ... alıp ... sonucunu veren iş`), kısa (`(x alıp ...)`), çok satırlı (`AD bir iş olarak ... alıp: ... tamamdır.`) ve isimli iş referansı (`AD işi`).
 - **Eager koleksiyon işlemleri:** `süz`, `dönüştür` ve `katla` girdi listesini değiştirmeden yeni sonuç üretir.
+
+## Genel İşler (Aşama 12F-B)
+
+İşler açık tür parametreleri (`[T]`, `[A, B]`) ve türlü genel parametreler (`x T değeri`, `girdi T listesi`, `f (T -> U)`) alabilir; çağrı noktasında tür çıkarımı yapılır veya açık tür argümanı (`bos_secenek[tam sayı]`) verilir.
+
+```kadir title="genel_isler.ak"
+kutula[T] diye bir iş oluştur:
+    x T değeri al.
+    k diye bir Kutu[T] oluştur:
+        değer x olsun.
+        etiket "oto" olsun.
+    tamamdır.
+    k sonucunu geri ver.
+tamamdır.
+
+kutula işini 42 ile yap, sonucu k1 olarak aklında tut.
+f_kutu kutula[tam sayı] işi olsun.
+```
