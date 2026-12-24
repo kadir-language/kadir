@@ -2303,3 +2303,102 @@ tamamdır.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uctan_uca_ic_ice_parametrik_adt_ve_kayit() {
+    let dir = std::env::temp_dir().join(format!(
+        "kadir_ic_ice_12d_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let ak = dir.join("ana.ak");
+    let exe = dir.join("ana_exe");
+    std::fs::write(
+        &ak,
+        r#"
+kayıt_kutu diye bir tür tanımla:
+    değer Seçenek[Seçenek[tam sayı]] türünde olsun.
+    durum_sonucu Sonuç[Seçenek[tam sayı], metin] türünde olsun.
+tamamdır.
+
+ic1 Seçenek::Var(Seçenek::Var(77)) olsun.
+ic2 Seçenek[Seçenek[tam sayı]]::Var(Seçenek[tam sayı]::Yok) olsun.
+ic3 Seçenek[Seçenek[tam sayı]]::Yok olsun.
+
+son1 Sonuç[Seçenek[tam sayı], metin]::Başarılı(Seçenek::Var(15)) olsun.
+son2 Sonuç[Seçenek[tam sayı], metin]::Başarısız("yetersiz") olsun.
+
+k1 diye bir kayıt_kutu oluştur:
+    değer'i ic1 olsun.
+    durum_sonucu'nu son1 olsun.
+tamamdır.
+
+# Farklı tür parametreleriyle ayrı monomorphization (Seçenek[metin])
+metin_secenek Seçenek::Var("merhaba") olsun.
+metin_secenek eşle:
+    Seçenek::Var(m) =>
+        m de.
+    Seçenek::Yok =>
+        "boş" de.
+tamamdır.
+
+elemanlar [ic1, ic2, ic3] olsun.
+elemanlar'ın her birini eleman olarak aklında tut:
+    eleman eşle:
+        Seçenek::Var(Seçenek::Var(n)) =>
+            n de.
+        Seçenek::Var(Seçenek::Yok) =>
+            0 de.
+        Seçenek::Yok =>
+            -1 de.
+    tamamdır.
+tamamdır.
+
+k1'in durum_sonucu eşle:
+    Sonuç::Başarılı(Seçenek::Var(v)) =>
+        v de.
+    Sonuç::Başarılı(Seçenek::Yok) =>
+        0 de.
+    Sonuç::Başarısız(h) =>
+        h de.
+tamamdır.
+
+son2 eşle:
+    Sonuç::Başarılı(_) =>
+        "ok" de.
+    Sonuç::Başarısız(h) =>
+        h de.
+tamamdır.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "merhaba\n77\n0\n-1\n15\nyetersiz");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
