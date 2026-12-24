@@ -21,7 +21,7 @@ fn elem_info(t: &STy) -> (u8, u8) {
         STy::HttpResp => (3, 7),
         STy::WsConn => (0, 0),
         STy::DbConn => (0, 0),
-        STy::Kayit(_) | STy::Enum(_) => (3, 8),
+        STy::Kayit(_) | STy::Enum(_) | STy::Is { .. } => (3, 8),
         STy::Bilinmeyen | STy::Hata => unreachable!("belirsiz/hatalı tür IR'a indirgenmez"),
     }
 }
@@ -55,6 +55,7 @@ fn ir_ty(t: &STy) -> Ty {
         STy::DbConn => Ty::I64,
         STy::Kayit(id) => Ty::Record(*id),
         STy::Enum(id) => Ty::Enum(*id),
+        STy::Is { .. } => Ty::Func,
         STy::Bilinmeyen | STy::Hata => unreachable!("hatalı program IR'a indirgenmez"),
     }
 }
@@ -80,6 +81,7 @@ struct Lower<'a> {
     /// `(hata_hedef_bloğu, temizlenecek_kapsam_derinliği)`
     err_targets: Vec<(BlockId, usize)>,
     http_server_local: Option<Local>,
+    env_local: Option<Local>,
 }
 
 pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
@@ -89,16 +91,31 @@ pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
 
     let mut funcs = Vec::with_capacity(p.funcs.len());
     for f in &p.funcs {
-        let locals: Vec<Ty> = f.vars.iter().map(|v| ir_ty(&v.ty)).collect();
-        let params: Vec<Ty> = locals[..f.param_count].to_vec();
+        let mut locals: Vec<Ty> = f.vars.iter().map(|v| ir_ty(&v.ty)).collect();
+        let closure_env: Vec<Ty> = f.closure_env.iter().map(ir_ty).collect();
+        let mut params = Vec::with_capacity(f.param_count + usize::from(f.is_closure));
+        if f.is_closure {
+            params.push(Ty::EnvPtr);
+        }
+        params.extend_from_slice(&locals[..f.param_count]);
+        let env_local = if f.is_closure {
+            let loc = Local(locals.len() as u32);
+            locals.push(Ty::EnvPtr);
+            Some(loc)
+        } else {
+            None
+        };
         let ret = f.ret.as_ref().map(ir_ty);
         let mut assigned = vec![false; locals.len()];
         let mut init_heap = Vec::new();
-        for (i, t) in params.iter().enumerate() {
+        for (i, t) in locals[..f.param_count].iter().enumerate() {
             assigned[i] = true;
             if t.is_heap() {
                 init_heap.push(Local(i as u32));
             }
+        }
+        if let Some(el) = env_local {
+            assigned[el.0 as usize] = true;
         }
         let mut l = Lower {
             sm,
@@ -123,7 +140,13 @@ pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
             assigned,
             err_targets: vec![(BlockId(1), 0)],
             http_server_local: None,
+            env_local,
         };
+        if let Some(el) = env_local {
+            let er = l.reg(Ty::EnvPtr);
+            l.emit(Inst::ParamGet { dst: er, idx: 0 });
+            l.emit(Inst::Store { local: el, src: er });
+        }
         l.emit(Inst::DepthInc { line: 0 });
         l.emit_check_err();
         l.stmts(&f.body);
@@ -143,6 +166,7 @@ pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
             name: f.symbol_name.clone(),
             params,
             ret,
+            closure_env,
             locals: l.locals,
             regs: l.regs,
             blocks: l.blocks,
@@ -174,6 +198,7 @@ pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
         assigned,
         err_targets: vec![(BlockId(1), 0)],
         http_server_local: None,
+        env_local: None,
     };
     l.stmts(&p.stmts);
     l.release_top_scope();
@@ -186,6 +211,7 @@ pub fn lower(p: &TProgram, sm: &SourceMap) -> Module {
         name: "kadir_ana".into(),
         params: Vec::new(),
         ret: None,
+        closure_env: Vec::new(),
         locals: l.locals,
         regs: l.regs,
         blocks: l.blocks,
@@ -516,6 +542,23 @@ impl<'a> Lower<'a> {
                             self.emit(Inst::Load {
                                 dst: r,
                                 local: Local(*i),
+                            });
+                            self.emit(Inst::PrintPart { ty, src: r });
+                        }
+                        TTemplatePart::Capture(idx, st) => {
+                            let ty = ir_ty(st);
+                            let env_loc = self.env_local.expect("kapama ortamı yok");
+                            let env_r = self.reg(Ty::EnvPtr);
+                            self.emit(Inst::Load {
+                                dst: env_r,
+                                local: env_loc,
+                            });
+                            let r = self.reg(ty);
+                            self.emit(Inst::ClosureEnvGet {
+                                dst: r,
+                                env: env_r,
+                                index: *idx,
+                                ty,
                             });
                             self.emit(Inst::PrintPart { ty, src: r });
                         }
@@ -1116,6 +1159,601 @@ impl<'a> Lower<'a> {
                     }
                     _ => {}
                 }
+            }
+            TStmtKind::CallIndirect {
+                callee,
+                params,
+                ret,
+                args,
+                result_into,
+            } => {
+                self.push_scope();
+                let callee_r = self.expr(callee);
+                let callee_loc = self.local(Ty::Func);
+                self.heap_scopes.last_mut().unwrap().push(callee_loc);
+                self.store_local(callee_loc, callee_r);
+                let mut arg_regs = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_regs.push(self.expr(a));
+                }
+                let callee_call_r = self.reg(Ty::Func);
+                self.emit(Inst::Load {
+                    dst: callee_call_r,
+                    local: callee_loc,
+                });
+                let ir_params: Vec<Ty> = params.iter().map(ir_ty).collect();
+                let ir_ret = ret.as_ref().map(ir_ty);
+                let dst = ir_ret.map(|t| self.reg(t));
+                self.emit(Inst::CallIndirect {
+                    dst,
+                    callee: callee_call_r,
+                    sig: FuncSig {
+                        params: ir_params,
+                        ret: ir_ret,
+                    },
+                    args: arg_regs,
+                });
+                self.emit_check_err();
+                self.release_top_scope();
+                match (dst, result_into) {
+                    (Some(d), Some(VarId(vi))) => {
+                        let loc = Local(*vi);
+                        if self.locals[loc.0 as usize].is_heap() {
+                            self.heap_scopes.last_mut().unwrap().push(loc);
+                        }
+                        self.store_local(loc, d);
+                    }
+                    (Some(d), None) => {
+                        if let Some(t) = ir_ret {
+                            self.release_if_heap(d, t);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TStmtKind::ListFilter {
+                target,
+                pred,
+                result_into,
+            } => {
+                let line = self.line_of(s.span);
+                let list_ty = self.locals[target.0 as usize];
+                let (elem_kind, elem_print) = match list_ty {
+                    Ty::List {
+                        elem_kind,
+                        elem_print,
+                    } => (elem_kind, elem_print),
+                    _ => unreachable!("süz hedefi liste olmalı"),
+                };
+                let elem_ty = match &pred.ty {
+                    STy::Is { params, .. } if params.len() == 1 => ir_ty(&params[0]),
+                    _ => unreachable!("süz yüklemi tek parametreli iş olmalı"),
+                };
+
+                self.push_scope();
+                let snap_loc = self.local(list_ty);
+                self.heap_scopes.last_mut().unwrap().push(snap_loc);
+                let orig = self.reg(list_ty);
+                self.emit(Inst::Load {
+                    dst: orig,
+                    local: Local(target.0),
+                });
+                self.emit(Inst::Retain { ptr: orig });
+                self.store_local(snap_loc, orig);
+
+                let pred_r = self.expr(pred);
+                let pred_loc = self.local(Ty::Func);
+                self.heap_scopes.last_mut().unwrap().push(pred_loc);
+                self.store_local(pred_loc, pred_r);
+
+                let res_loc = self.local(list_ty);
+                self.heap_scopes.last_mut().unwrap().push(res_loc);
+                let res_init = self.reg(list_ty);
+                self.emit(Inst::ListNew {
+                    dst: res_init,
+                    elem_kind,
+                    elem_print,
+                });
+                self.store_local(res_loc, res_init);
+
+                let len_r = self.reg(Ty::I64);
+                let snap_r = self.reg(list_ty);
+                self.emit(Inst::Load {
+                    dst: snap_r,
+                    local: snap_loc,
+                });
+                self.emit(Inst::ListLen {
+                    dst: len_r,
+                    list: snap_r,
+                });
+                let len_loc = self.local(Ty::I64);
+                self.store_local(len_loc, len_r);
+
+                let idx_loc = self.local(Ty::I64);
+                let one_init = self.reg(Ty::I64);
+                self.emit(Inst::ConstI {
+                    dst: one_init,
+                    v: 1,
+                });
+                self.store_local(idx_loc, one_init);
+
+                let cond_b = self.new_block();
+                let body_b = self.new_block();
+                let push_b = self.new_block();
+                let step_b = self.new_block();
+                let exit_b = self.new_block();
+
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = cond_b;
+                let ci = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: ci,
+                    local: idx_loc,
+                });
+                let cl = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cl,
+                    local: len_loc,
+                });
+                let cmp = self.reg(Ty::Bool);
+                self.emit(Inst::Cmp {
+                    dst: cmp,
+                    op: CmpKind::Le,
+                    ty: Ty::I64,
+                    a: ci,
+                    b: cl,
+                });
+                self.set_term(Term::Branch {
+                    cond: cmp,
+                    then_: BlockId(body_b as u32),
+                    else_: BlockId(exit_b as u32),
+                });
+
+                self.cur = body_b;
+                let sl = self.reg(list_ty);
+                self.emit(Inst::Load {
+                    dst: sl,
+                    local: snap_loc,
+                });
+                let si = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: si,
+                    local: idx_loc,
+                });
+                let elem_r = self.reg(elem_ty);
+                self.emit(Inst::ListGet {
+                    dst: elem_r,
+                    list: sl,
+                    elem_ty,
+                    idx1: si,
+                    line,
+                });
+                self.push_scope();
+                let elem_loc = self.local(elem_ty);
+                if elem_ty.is_heap() {
+                    self.heap_scopes.last_mut().unwrap().push(elem_loc);
+                }
+                self.store_local(elem_loc, elem_r);
+
+                let arg_r = self.reg(elem_ty);
+                self.emit(Inst::Load {
+                    dst: arg_r,
+                    local: elem_loc,
+                });
+                if elem_ty.is_heap() {
+                    self.emit(Inst::Retain { ptr: arg_r });
+                }
+                let pred_call_r = self.reg(Ty::Func);
+                self.emit(Inst::Load {
+                    dst: pred_call_r,
+                    local: pred_loc,
+                });
+                let keep_r = self.reg(Ty::Bool);
+                self.emit(Inst::CallIndirect {
+                    dst: Some(keep_r),
+                    callee: pred_call_r,
+                    sig: FuncSig {
+                        params: vec![elem_ty],
+                        ret: Some(Ty::Bool),
+                    },
+                    args: vec![arg_r],
+                });
+                self.emit_check_err();
+                self.set_term(Term::Branch {
+                    cond: keep_r,
+                    then_: BlockId(push_b as u32),
+                    else_: BlockId(step_b as u32),
+                });
+
+                self.cur = push_b;
+                let push_elem = self.reg(elem_ty);
+                self.emit(Inst::Load {
+                    dst: push_elem,
+                    local: elem_loc,
+                });
+                self.emit(Inst::ListPush {
+                    list_local: res_loc,
+                    item: push_elem,
+                    item_ty: elem_ty,
+                });
+                self.set_term(Term::Jump(BlockId(step_b as u32)));
+
+                self.cur = step_b;
+                self.release_top_scope();
+                let cur_i = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cur_i,
+                    local: idx_loc,
+                });
+                let one = self.reg(Ty::I64);
+                self.emit(Inst::ConstI { dst: one, v: 1 });
+                let nxt = self.reg(Ty::I64);
+                self.emit(Inst::Bin {
+                    dst: nxt,
+                    op: BinKind::IAdd,
+                    a: cur_i,
+                    b: one,
+                    line,
+                });
+                self.store_local(idx_loc, nxt);
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = exit_b;
+                let final_res = self.reg(list_ty);
+                self.emit(Inst::Load {
+                    dst: final_res,
+                    local: res_loc,
+                });
+                self.emit(Inst::Retain { ptr: final_res });
+                self.release_top_scope();
+
+                let out_loc = Local(result_into.0);
+                self.heap_scopes.last_mut().unwrap().push(out_loc);
+                self.store_local(out_loc, final_res);
+            }
+            TStmtKind::ListMap {
+                target,
+                mapper,
+                result_into,
+            } => {
+                let line = self.line_of(s.span);
+                let in_list_ty = self.locals[target.0 as usize];
+                let out_list_ty = self.locals[result_into.0 as usize];
+                let (out_elem_kind, out_elem_print) = match out_list_ty {
+                    Ty::List {
+                        elem_kind,
+                        elem_print,
+                    } => (elem_kind, elem_print),
+                    _ => unreachable!("dönüştür sonucu liste olmalı"),
+                };
+                let (in_elem_ty, out_elem_ty) = match &mapper.ty {
+                    STy::Is {
+                        params,
+                        ret: Some(r),
+                    } if params.len() == 1 => (ir_ty(&params[0]), ir_ty(r)),
+                    _ => unreachable!("dönüştür işlevi tek parametreli ve dönüşlü olmalı"),
+                };
+
+                self.push_scope();
+                let snap_loc = self.local(in_list_ty);
+                self.heap_scopes.last_mut().unwrap().push(snap_loc);
+                let orig = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: orig,
+                    local: Local(target.0),
+                });
+                self.emit(Inst::Retain { ptr: orig });
+                self.store_local(snap_loc, orig);
+
+                let map_r = self.expr(mapper);
+                let map_loc = self.local(Ty::Func);
+                self.heap_scopes.last_mut().unwrap().push(map_loc);
+                self.store_local(map_loc, map_r);
+
+                let res_loc = self.local(out_list_ty);
+                self.heap_scopes.last_mut().unwrap().push(res_loc);
+                let res_init = self.reg(out_list_ty);
+                self.emit(Inst::ListNew {
+                    dst: res_init,
+                    elem_kind: out_elem_kind,
+                    elem_print: out_elem_print,
+                });
+                self.store_local(res_loc, res_init);
+
+                let len_r = self.reg(Ty::I64);
+                let snap_r = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: snap_r,
+                    local: snap_loc,
+                });
+                self.emit(Inst::ListLen {
+                    dst: len_r,
+                    list: snap_r,
+                });
+                let len_loc = self.local(Ty::I64);
+                self.store_local(len_loc, len_r);
+
+                let idx_loc = self.local(Ty::I64);
+                let one_init = self.reg(Ty::I64);
+                self.emit(Inst::ConstI {
+                    dst: one_init,
+                    v: 1,
+                });
+                self.store_local(idx_loc, one_init);
+
+                let cond_b = self.new_block();
+                let body_b = self.new_block();
+                let exit_b = self.new_block();
+
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = cond_b;
+                let ci = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: ci,
+                    local: idx_loc,
+                });
+                let cl = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cl,
+                    local: len_loc,
+                });
+                let cmp = self.reg(Ty::Bool);
+                self.emit(Inst::Cmp {
+                    dst: cmp,
+                    op: CmpKind::Le,
+                    ty: Ty::I64,
+                    a: ci,
+                    b: cl,
+                });
+                self.set_term(Term::Branch {
+                    cond: cmp,
+                    then_: BlockId(body_b as u32),
+                    else_: BlockId(exit_b as u32),
+                });
+
+                self.cur = body_b;
+                let sl = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: sl,
+                    local: snap_loc,
+                });
+                let si = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: si,
+                    local: idx_loc,
+                });
+                let elem_r = self.reg(in_elem_ty);
+                self.emit(Inst::ListGet {
+                    dst: elem_r,
+                    list: sl,
+                    elem_ty: in_elem_ty,
+                    idx1: si,
+                    line,
+                });
+                let map_call_r = self.reg(Ty::Func);
+                self.emit(Inst::Load {
+                    dst: map_call_r,
+                    local: map_loc,
+                });
+                let mapped_r = self.reg(out_elem_ty);
+                self.emit(Inst::CallIndirect {
+                    dst: Some(mapped_r),
+                    callee: map_call_r,
+                    sig: FuncSig {
+                        params: vec![in_elem_ty],
+                        ret: Some(out_elem_ty),
+                    },
+                    args: vec![elem_r],
+                });
+                self.emit_check_err();
+                self.emit(Inst::ListPush {
+                    list_local: res_loc,
+                    item: mapped_r,
+                    item_ty: out_elem_ty,
+                });
+                self.release_if_heap(mapped_r, out_elem_ty);
+
+                let cur_i = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cur_i,
+                    local: idx_loc,
+                });
+                let one = self.reg(Ty::I64);
+                self.emit(Inst::ConstI { dst: one, v: 1 });
+                let nxt = self.reg(Ty::I64);
+                self.emit(Inst::Bin {
+                    dst: nxt,
+                    op: BinKind::IAdd,
+                    a: cur_i,
+                    b: one,
+                    line,
+                });
+                self.store_local(idx_loc, nxt);
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = exit_b;
+                let final_res = self.reg(out_list_ty);
+                self.emit(Inst::Load {
+                    dst: final_res,
+                    local: res_loc,
+                });
+                self.emit(Inst::Retain { ptr: final_res });
+                self.release_top_scope();
+
+                let out_loc = Local(result_into.0);
+                self.heap_scopes.last_mut().unwrap().push(out_loc);
+                self.store_local(out_loc, final_res);
+            }
+            TStmtKind::ListFold {
+                target,
+                init,
+                folder,
+                result_into,
+            } => {
+                let line = self.line_of(s.span);
+                let in_list_ty = self.locals[target.0 as usize];
+                let acc_ty = ir_ty(&init.ty);
+                let elem_ty = match &folder.ty {
+                    STy::Is { params, .. } if params.len() == 2 => ir_ty(&params[1]),
+                    _ => unreachable!("katla işlevi iki parametreli olmalı"),
+                };
+
+                self.push_scope();
+                let snap_loc = self.local(in_list_ty);
+                self.heap_scopes.last_mut().unwrap().push(snap_loc);
+                let orig = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: orig,
+                    local: Local(target.0),
+                });
+                self.emit(Inst::Retain { ptr: orig });
+                self.store_local(snap_loc, orig);
+
+                let acc_init_r = self.expr(init);
+                let acc_loc = self.local(acc_ty);
+                if acc_ty.is_heap() {
+                    self.heap_scopes.last_mut().unwrap().push(acc_loc);
+                }
+                self.store_local(acc_loc, acc_init_r);
+
+                let fold_r = self.expr(folder);
+                let fold_loc = self.local(Ty::Func);
+                self.heap_scopes.last_mut().unwrap().push(fold_loc);
+                self.store_local(fold_loc, fold_r);
+
+                let len_r = self.reg(Ty::I64);
+                let snap_r = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: snap_r,
+                    local: snap_loc,
+                });
+                self.emit(Inst::ListLen {
+                    dst: len_r,
+                    list: snap_r,
+                });
+                let len_loc = self.local(Ty::I64);
+                self.store_local(len_loc, len_r);
+
+                let idx_loc = self.local(Ty::I64);
+                let one_init = self.reg(Ty::I64);
+                self.emit(Inst::ConstI {
+                    dst: one_init,
+                    v: 1,
+                });
+                self.store_local(idx_loc, one_init);
+
+                let cond_b = self.new_block();
+                let body_b = self.new_block();
+                let exit_b = self.new_block();
+
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = cond_b;
+                let ci = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: ci,
+                    local: idx_loc,
+                });
+                let cl = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cl,
+                    local: len_loc,
+                });
+                let cmp = self.reg(Ty::Bool);
+                self.emit(Inst::Cmp {
+                    dst: cmp,
+                    op: CmpKind::Le,
+                    ty: Ty::I64,
+                    a: ci,
+                    b: cl,
+                });
+                self.set_term(Term::Branch {
+                    cond: cmp,
+                    then_: BlockId(body_b as u32),
+                    else_: BlockId(exit_b as u32),
+                });
+
+                self.cur = body_b;
+                let sl = self.reg(in_list_ty);
+                self.emit(Inst::Load {
+                    dst: sl,
+                    local: snap_loc,
+                });
+                let si = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: si,
+                    local: idx_loc,
+                });
+                let elem_r = self.reg(elem_ty);
+                self.emit(Inst::ListGet {
+                    dst: elem_r,
+                    list: sl,
+                    elem_ty,
+                    idx1: si,
+                    line,
+                });
+                let cur_acc = self.reg(acc_ty);
+                self.emit(Inst::Load {
+                    dst: cur_acc,
+                    local: acc_loc,
+                });
+                if acc_ty.is_heap() {
+                    self.emit(Inst::Retain { ptr: cur_acc });
+                }
+                let fold_call_r = self.reg(Ty::Func);
+                self.emit(Inst::Load {
+                    dst: fold_call_r,
+                    local: fold_loc,
+                });
+                let new_acc = self.reg(acc_ty);
+                self.emit(Inst::CallIndirect {
+                    dst: Some(new_acc),
+                    callee: fold_call_r,
+                    sig: FuncSig {
+                        params: vec![acc_ty, elem_ty],
+                        ret: Some(acc_ty),
+                    },
+                    args: vec![cur_acc, elem_r],
+                });
+                self.emit_check_err();
+                self.store_local(acc_loc, new_acc);
+
+                let cur_i = self.reg(Ty::I64);
+                self.emit(Inst::Load {
+                    dst: cur_i,
+                    local: idx_loc,
+                });
+                let one = self.reg(Ty::I64);
+                self.emit(Inst::ConstI { dst: one, v: 1 });
+                let nxt = self.reg(Ty::I64);
+                self.emit(Inst::Bin {
+                    dst: nxt,
+                    op: BinKind::IAdd,
+                    a: cur_i,
+                    b: one,
+                    line,
+                });
+                self.store_local(idx_loc, nxt);
+                self.set_term(Term::Jump(BlockId(cond_b as u32)));
+
+                self.cur = exit_b;
+                let final_acc = self.reg(acc_ty);
+                self.emit(Inst::Load {
+                    dst: final_acc,
+                    local: acc_loc,
+                });
+                if acc_ty.is_heap() {
+                    self.emit(Inst::Retain { ptr: final_acc });
+                }
+                self.release_top_scope();
+
+                let out_loc = Local(result_into.0);
+                if acc_ty.is_heap() {
+                    self.heap_scopes.last_mut().unwrap().push(out_loc);
+                }
+                self.store_local(out_loc, final_acc);
             }
             TStmtKind::Try {
                 try_body,
@@ -2615,6 +3253,49 @@ impl<'a> Lower<'a> {
             TExprKind::GameDeltaTime => {
                 let d = self.reg(Ty::F64);
                 self.emit(Inst::GameDeltaTime { dst: d });
+                d
+            }
+            TExprKind::CaptureGet { index } => {
+                let ty = ir_ty(&e.ty);
+                let env_loc = self.env_local.expect("kapama ortamı yok");
+                let env_r = self.reg(Ty::EnvPtr);
+                self.emit(Inst::Load {
+                    dst: env_r,
+                    local: env_loc,
+                });
+                let d = self.reg(ty);
+                self.emit(Inst::ClosureEnvGet {
+                    dst: d,
+                    env: env_r,
+                    index: *index,
+                    ty,
+                });
+                if ty.is_heap() {
+                    self.emit(Inst::Retain { ptr: d });
+                }
+                d
+            }
+            TExprKind::Closure { func_idx, captures } => {
+                let mut cap_regs = Vec::with_capacity(captures.len());
+                let mut cap_kinds = Vec::with_capacity(captures.len());
+                let mut cap_tys = Vec::with_capacity(captures.len());
+                for c in captures {
+                    let cty = ir_ty(&c.ty);
+                    let (kind, _) = elem_info(&c.ty);
+                    cap_regs.push(self.expr(c));
+                    cap_kinds.push(kind);
+                    cap_tys.push(cty);
+                }
+                let d = self.reg(Ty::Func);
+                self.emit(Inst::ClosureNew {
+                    dst: d,
+                    func_idx: *func_idx,
+                    capture_kinds: cap_kinds,
+                    captures: cap_regs.clone(),
+                });
+                for (r, ty) in cap_regs.into_iter().zip(cap_tys) {
+                    self.release_if_heap(r, ty);
+                }
                 d
             }
         }
