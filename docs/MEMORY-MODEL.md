@@ -13,7 +13,7 @@ Kullanıcı bellek yönetmez. Güvenlik: kullanım-sonrası-serbest, çift-serbe
 | **Değer semantiği + RC + yaz-kopyala (COW)** | Kullanıcıya "kopya" gibi görünür, döngü **oluşamaz** | Mutasyonda RC>1 ise kopyalama | ✓✓ **önerim** |
 
 ## 3. Karar: değer semantiği + RC + COW
-- `Metin`, `Liste`, `Sözlük`, `Kayıt` ve `Durum` (`KadirDurum`, `TUR_DURUM = 7`) heap'tedir; başlıkta **RC sayacı**, tür etiketi ve veri işaretçisi bulunur. Parametresiz enum varyantları ek veri dizisi ayırmaz (`tipler = null`, `alanlar = null`).
+- `Metin`, `Liste`, `Sözlük`, `Kayıt` ve `Durum` (`KadirDurum`, `TUR_DURUM = 7`) heap'tedir; başlıkta **RC sayacı**, tür etiketi ve veri işaretçisi bulunur. Parametresiz enum seçenekleri ek veri dizisi ayırmaz (`tipler = null`, `alanlar = null`). `eşle` desen eşlemede incelenen ifade bir kez değerlendirilir; yalnızca eşleşen kolun bağlanan heap alanları `retain` edilir ve kol kapsamı sonunda veya hata/erken dönüş yollarında serbest bırakılır.
 - `yedek, meyveler olsun.` → O(1): aynı tampon paylaşılır, RC++. Birine `ekle` dendiğinde **RC>1 ise** önce kopyalanır (o tampon artık o değişkene özel). Kullanıcı hiç takma ad (alias) görmez; "listeyi başka listeye aktarma" doğal olarak güvenli.
 - **Döngüsel referans yok:** iç içe veri **ağaç/DAG**'dır (bir liste kendini içeremez, çünkü eklerken kopya alınır). Bu yüzden RC **eksiksizdir**; çöp toplayıcıya ihtiyaç yok. (Gelecekte `Kayıt` içinde değiştirilebilir bağlantılar eklenirse bu garanti yeniden değerlendirilir — D-15 not.)
 - Metinler **değişmez**; birleştirme yeni tampon ya da (RC==1) yerinde büyütme.
