@@ -227,3 +227,30 @@ fn is_sozdizimi_20_ornek_belirsizliksiz_dogrulama() {
     err_code("f işini 10 yap.", "K0262");
     err_code("f işini ile yap.", "K0262");
 }
+
+#[test]
+fn esle_desen_ayristirma_ve_hatalar() {
+    ok(r#"
+        şekil eşle:
+            Şekil::Nokta =>
+                "nokta" de.
+            Şekil::Daire(r) =>
+                r de.
+            Şekil::Dikdörtgen(genişlik: g, yükseklik: y) =>
+                alan g * y olsun.
+                alan de.
+            Şekil::Renkli(Renk::Rgb(k, y, m), etiket) =>
+                etiket de.
+            _ =>
+                "diğer" de.
+        tamamdır.
+    "#);
+
+    err_code("x eşle:\n    Şekil::Nokta\ntamamdır.", "K0299");
+    err_code("x eşle:\ntamamdır.", "K0299");
+    err_code(
+        "x eşle:\n    Şekil::Nokta() => \"a\" de.\ntamamdır.",
+        "K0299",
+    );
+    err_code("x eşle:\n    Şekil::Nokta =>\ntamamdır.", "K0299");
+}
