@@ -24,8 +24,8 @@ Doğrudan kaynak kod taraması (`crates/*/src/*.rs`) ve `0.1.0` doğrulama sonu�
 | Boyut | Referans Diller | KADİR 0.1.0 Durumu | Somut Eksik / Engel |
 |---|---|---|---|
 | **Büyük proje geliştirme** | Go, Rust, TypeScript | Kısmi | Çok dosyalı modüller var; ancak paket ekosistemi, LSP, debugger ve test blokları eksik. |
-| **Tür sistemi gücü** | Rust, Kotlin, TypeScript | Kısmi | Kayıtlar ve listeler var; ancak `enum`/ADT, pattern matching, `Option`/`Result`, closure ve trait/interface yok. |
-| **Karmaşık veri modelleri** | Rust, Kotlin | Kısmi | İç içe kayıtlar ve sözlükler var; ancak etiketli birleşimler (`enum` + veri taşıyan varyantlar) kurulamıyor. |
+| **Tür sistemi gücü** | Rust, Kotlin, TypeScript | Kısmi (12A–12C) | Kayıtlar, `sabit`, `durum` (ADT) ve `eşle` eklendi; `Option`/`Result` (12D), closure (12E) ve trait (12F) sıradaki alt aşamalarda. |
+| **Karmaşık veri modelleri** | Rust, Kotlin | Güçlü-Gelişmekte | İç içe kayıtlar, sözlükler, `durum` ve eksiksiz `eşle` mevcut; parametrik genel türler (12D/12F) bekliyor. |
 | **Modülerlik** | Go, Rust | Kısmi | `kütüphanesini kullan.` ve `dışarıya aç.` çalışıyor; ancak alt paket/workspace yönetimi ve yeniden dışa aktarma (`re-export`) yok. |
 | **Soyutlama / kod tekrarı** | Rust, Kotlin, Python | Zayıf | İşler sayısal monomorphization destekliyor; ancak yüksek dereceli işler (`map`/`filter`), closure ve arayüz/trait soyutlaması yok. |
 | **Hata yönetimi ergonomisi** | Rust, Go, Python | Orta | `şunu dene ... bir hata çıkarsa` mevcut; ancak tipli hata değerleri (`Result`) veya kullanıcı tanımlı hata türleri yok. |
@@ -42,14 +42,14 @@ Doğrudan kaynak kod taraması (`crates/*/src/*.rs`) ve `0.1.0` doğrulama sonu�
 
 | Özellik | Durum | KADİR'e Katkısı | Uygulama Maliyeti | Öneri |
 |---|---|---|---|---|
-| **Enum ve ADT (Seçenek Türleri)** | **Yok** | Çok yüksek (durum makineleri, hata/sonuç modelleme) | Orta | **Aşama 12'de ekle** (`durum/seçenek` kalıbı) |
-| **Pattern Matching (`eşle`)** | **Yok** | Çok yüksek (enum ve kayıt çözümlemede deterministik akış) | Orta | **Aşama 12'de ekle** (tüketim/exhaustiveness denetimli) |
-| **Option / Result Temsili** | **Yok** | Yüksek (`yok` belirsizliğini ve sessiz hataları azaltır) | Orta | **Aşama 12'de** `seçenek` + `eşle` üzerine kur |
+| **Enum ve ADT (Seçenek Türleri)** | **Mevcut (12B)** | Çok yüksek (durum makineleri, hata/sonuç modelleme) | Orta | `durum` tanımı, oluşturma, eşitlik ve `KadirDurum` RC+COW runtime tamamlandı |
+| **Pattern Matching (`eşle`)** | **Mevcut (12C)** | Çok yüksek (enum ve kayıt çözümlemede deterministik akış) | Orta | Eksiksiz durum (`exhaustiveness`), ulaşılamayan kol denetimi ve karar ağacı tamamlandı |
+| **Option / Result Temsili** | **Yok (12D)** | Yüksek (`yok` belirsizliğini ve sessiz hataları azaltır) | Orta | **Aşama 12D'de** `durum` + `eşle` üzerine kur |
 | **Closure / Lambda & İşleri Değişken Olarak Kullanma** | **Yok** | Yüksek (`sırala`, `süz`, `dönüştür`, callback, GUI/HTTP rotaları) | Yüksek | **Aşama 12'de ekle** (önce yakalama kuralları netleştirilerek) |
 | **Iterator Sistemi (`her biri` ötesi)** | **Kısmi** | Orta-Yüksek (büyük veri akışları, `süz`/`dönüştür`) | Orta | **Aşama 12/13'te** liste/aralık üzerine ekle |
 | **Generics & Type Constraints** | **Kısmi** (yalnız işlerde örtük) | Orta-Yüksek (genel veri yapıları) | Yüksek | **Aşama 12'de** açık genel tür parametreleri; kısıtlar **Aşama 12B** |
 | **Trait / Interface Benzeri Soyutlama** | **Yok** | Orta (büyük projelerde sözleşme) | Çok yüksek | **Ertele (Aşama 12B/19 sonrası)** |
-| **Sabit / Değiştirilebilir Ayrımı** | **Yok** | Orta (`sabit` ile istenmeyen mutasyonu önler) | Düşük | **Aşama 12'de ekle** (`sabit x, 5 olsun.`) |
+| **Sabit / Değiştirilebilir Ayrımı** | **Mevcut (12A)** | Orta (`sabit` ile istenmeyen mutasyonu önler) | Düşük | `sabit` / `değişken` ve COW koruması tamamlandı |
 | **Erişim Belirleyicileri** | **Kısmi** (`dışarıya aç.`) | Orta (kayıt alanları için kapsülleme) | Düşük-Orta | **Aşama 12'de** kayıt alanlarına genişlet |
 | **Nullable Güvenli Yönetimi** | **Kısmi** (`yok` yalnızca dönüşsüz iş) | Yüksek | Orta | `seçenek` (`Var`/`Yok`) ile çöz |
 | **Modül ve Namespace Yönetimi** | **Mevcut (temel)** | Yüksek | Orta | Alt modül yeniden dışa aktarma (`re-export`) ekle |
