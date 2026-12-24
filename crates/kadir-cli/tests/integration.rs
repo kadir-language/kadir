@@ -2073,3 +2073,138 @@ soz'un eleman sayısı de.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uctan_uca_esle_desen_esleme_ve_cow() {
+    let dir = std::env::temp_dir().join(format!(
+        "kadir_esle_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mod_ak = dir.join("tipler.ak");
+    std::fs::write(
+        &mod_ak,
+        r#"
+durum Renk:
+    Kırmızı
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+Renk türünü dışarıya aç.
+
+durum Paket:
+    Sıfır
+    Sayılı(değer: tam sayı)
+    Listeli(ad: metin, öğeler: tam sayı listesi)
+    Renkli(renk: Renk, etiket: metin)
+tamamdır.
+Paket türünü dışarıya aç.
+"#,
+    )
+    .unwrap();
+
+    let ana_ak = dir.join("ana.ak");
+    let exe = dir.join("ana_exe");
+    std::fs::write(
+        &ana_ak,
+        r#"
+tipler kütüphanesini tp olarak kullan.
+
+puan_hesapla diye bir iş oluştur: p sayıyı al.
+    p eşle:
+        tp::Paket::Sıfır =>
+            0 sonucunu geri ver.
+        tp::Paket::Sayılı(d) =>
+            d * 2 sonucunu geri ver.
+        tp::Paket::Listeli(ad: a, öğeler: l) =>
+            l'ye 99 ekle.
+            l'nin eleman sayısı sonucunu geri ver.
+        tp::Paket::Renkli(tp::Renk::Kırmızı, etiket) =>
+            100 sonucunu geri ver.
+        tp::Paket::Renkli(tp::Renk::Rgb(k, y, m), _) =>
+            k + y + m sonucunu geri ver.
+    tamamdır.
+    -1 sonucunu geri ver.
+tamamdır.
+
+orijinal_liste [1, 2, 3] olsun.
+p1 tp::Paket::Sıfır olsun.
+p2 tp::Paket::Sayılı(21) olsun.
+p3 tp::Paket::Listeli(ad: "sayılar", öğeler: orijinal_liste) olsun.
+p4 tp::Paket::Renkli(tp::Renk::Kırmızı, "k") olsun.
+p5 tp::Paket::Renkli(tp::Renk::Rgb(10, 20, 30), "rgb") olsun.
+
+puan_hesapla işini p1 ile yap, sonucu s1 olarak aklında tut.
+puan_hesapla işini p2 ile yap, sonucu s2 olarak aklında tut.
+puan_hesapla işini p3 ile yap, sonucu s3 olarak aklında tut.
+puan_hesapla işini p4 ile yap, sonucu s4 olarak aklında tut.
+puan_hesapla işini p5 ile yap, sonucu s5 olarak aklında tut.
+
+s1 de.
+s2 de.
+s3 de.
+s4 de.
+s5 de.
+
+# COW koruması: puan_hesapla içinde l'ye 99 eklenmesi p3 içindeki listeyi değiştirmemeli
+p3 eşle:
+    tp::Paket::Listeli(ad, öğeler) =>
+        öğeler'in eleman sayısı de.
+    _ =>
+        0 de.
+tamamdır.
+
+# Döngü + eşle + hata yakalama
+paketler [p1, p2] olsun.
+paketler'in her birini pkt olarak aklında tut:
+    pkt eşle:
+        tp::Paket::Sıfır =>
+            "boş" de.
+        tp::Paket::Sayılı(n) =>
+            şunu dene:
+                sonuc 100 // (n - 21) olsun.
+                sonuc de.
+            bir hata çıkarsa, hatayı h olarak aklında tut:
+                "yakalandı" de.
+            tamamdır.
+        _ =>
+            "diğer" de.
+    tamamdır.
+tamamdır.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args([
+            "derle",
+            ana_ak.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(out.trim(), "0\n42\n4\n100\n60\n3\nboş\nyakalandı");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
