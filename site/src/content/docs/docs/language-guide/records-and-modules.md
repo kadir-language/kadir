@@ -39,3 +39,20 @@ tamamdır.
 ```
 
 Enums support parameterless and payload-carrying variants, nested enums, record fields, lists/dicts, structural equality, and module exports (`Şekil türünü dışarıya aç.`).
+
+## Pattern Matching (`eşle`)
+
+```kadir title="esleme.ak"
+şekil eşle:
+    Şekil::Nokta =>
+        "Point" de.
+    Şekil::Daire(r) =>
+        r de.
+    Şekil::Dikdörtgen(genişlik: g, yükseklik: y) =>
+        g * y de.
+    _ =>
+        "Other" de.
+tamamdır.
+```
+
+The compiler enforces **exhaustiveness** and **reachability** at compile time, reporting missing variants by name and rejecting unreachable arms. Each arm has an isolated lexical scope with deterministic RC + COW cleanup.
