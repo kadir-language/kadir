@@ -661,7 +661,8 @@ struct FuncDefInfo {
     global_key: String,
     owner_mod: usize,
     name: Ident,
-    params: Vec<Ident>,
+    type_params: Vec<Ident>,
+    params: Vec<kadir_syntax::ast::FuncParam>,
     body: Vec<Stmt>,
 }
 
@@ -823,6 +824,7 @@ struct FuncRegistry {
     record_depths: HashMap<u32, usize>,
     enum_depths: HashMap<u32, usize>,
     active_type_insts: Vec<(TypeTemplateId, Vec<usize>)>,
+    active_func_insts: Vec<(String, Vec<usize>)>,
     mod_scopes: Vec<ModuleScope>,
 }
 
@@ -1122,6 +1124,7 @@ pub fn check_with_module_graph(
         record_depths: HashMap::new(),
         enum_depths: HashMap::new(),
         active_type_insts: Vec::new(),
+        active_func_insts: Vec::new(),
         mod_scopes: Vec::with_capacity(modules.len() + 1),
     };
     let mut diags = Vec::new();
@@ -1220,7 +1223,12 @@ pub fn check_with_module_graph(
                         ));
                     }
                 }
-                StmtKind::FuncDef { name, params, body } => {
+                StmtKind::FuncDef {
+                    name,
+                    type_params,
+                    params,
+                    body,
+                } => {
                     if ms.local_funcs.contains_key(&name.key) {
                         diags.push(err(
                             "K0340",
@@ -1236,6 +1244,7 @@ pub fn check_with_module_graph(
                                 global_key,
                                 owner_mod: unit_idx,
                                 name: name.clone(),
+                                type_params: type_params.clone(),
                                 params: params.clone(),
                                 body: body.clone(),
                             },
@@ -1604,6 +1613,7 @@ pub fn check_with_module_graph(
         capture_env_tys: Vec::new(),
         materialized_captures: HashMap::new(),
         materialized_inits: Vec::new(),
+        type_env: HashMap::new(),
         diags,
     };
     let mut all_stmts = Vec::new();
@@ -1985,29 +1995,45 @@ fn resolve_type_expr(
     _span: Span,
     diags: &mut Vec<Diagnostic>,
 ) -> Ty {
+    resolve_type_expr_in_env(te, unit_idx, &HashMap::new(), reg, _span, diags)
+}
+
+fn resolve_type_expr_in_env(
+    te: &TypeExpr,
+    unit_idx: usize,
+    type_env: &HashMap<String, Ty>,
+    reg: &mut FuncRegistry,
+    _span: Span,
+    diags: &mut Vec<Diagnostic>,
+) -> Ty {
     match te {
         TypeExpr::Tam => Ty::Tam,
         TypeExpr::Ondalik => Ty::Ondalik,
         TypeExpr::Metin => Ty::Metin,
         TypeExpr::Mantik => Ty::Mantik,
-        TypeExpr::Liste(ic) => {
-            Ty::Liste(Box::new(resolve_type_expr(ic, unit_idx, reg, _span, diags)))
-        }
+        TypeExpr::Liste(ic) => Ty::Liste(Box::new(resolve_type_expr_in_env(
+            ic, unit_idx, type_env, reg, _span, diags,
+        ))),
         TypeExpr::Sozluk(k, v) => Ty::Sozluk(
-            Box::new(resolve_type_expr(k, unit_idx, reg, _span, diags)),
-            Box::new(resolve_type_expr(v, unit_idx, reg, _span, diags)),
+            Box::new(resolve_type_expr_in_env(
+                k, unit_idx, type_env, reg, _span, diags,
+            )),
+            Box::new(resolve_type_expr_in_env(
+                v, unit_idx, type_env, reg, _span, diags,
+            )),
         ),
         TypeExpr::Func { params, ret } => {
             let ps: Vec<Ty> = params
                 .iter()
-                .map(|p| resolve_type_expr(p, unit_idx, reg, _span, diags))
+                .map(|p| resolve_type_expr_in_env(p, unit_idx, type_env, reg, _span, diags))
                 .collect();
             if ps.contains(&Ty::Hata) {
                 return Ty::Hata;
             }
             let r = match ret {
                 Some(rt) => {
-                    let resolved = resolve_type_expr(rt, unit_idx, reg, _span, diags);
+                    let resolved =
+                        resolve_type_expr_in_env(rt, unit_idx, type_env, reg, _span, diags);
                     if resolved == Ty::Hata {
                         return Ty::Hata;
                     }
@@ -2035,7 +2061,8 @@ fn resolve_type_expr(
                     ));
                     return Ty::Hata;
                 }
-                let inner = resolve_type_expr(&args[0], unit_idx, reg, _span, diags);
+                let inner =
+                    resolve_type_expr_in_env(&args[0], unit_idx, type_env, reg, _span, diags);
                 return if inner == Ty::Hata {
                     Ty::Hata
                 } else {
@@ -2051,8 +2078,8 @@ fn resolve_type_expr(
                     ));
                     return Ty::Hata;
                 }
-                let k = resolve_type_expr(&args[0], unit_idx, reg, _span, diags);
-                let v = resolve_type_expr(&args[1], unit_idx, reg, _span, diags);
+                let k = resolve_type_expr_in_env(&args[0], unit_idx, type_env, reg, _span, diags);
+                let v = resolve_type_expr_in_env(&args[1], unit_idx, type_env, reg, _span, diags);
                 return if k == Ty::Hata || v == Ty::Hata {
                     Ty::Hata
                 } else {
@@ -2075,7 +2102,7 @@ fn resolve_type_expr(
                 }
                 let mut resolved_args = Vec::with_capacity(args.len());
                 for a in args {
-                    let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
+                    let t = resolve_type_expr_in_env(a, unit_idx, type_env, reg, _span, diags);
                     if t == Ty::Hata {
                         return Ty::Hata;
                     }
@@ -2103,7 +2130,7 @@ fn resolve_type_expr(
                 }
                 let mut resolved_args = Vec::with_capacity(args.len());
                 for a in args {
-                    let t = resolve_type_expr(a, unit_idx, reg, _span, diags);
+                    let t = resolve_type_expr_in_env(a, unit_idx, type_env, reg, _span, diags);
                     if t == Ty::Hata {
                         return Ty::Hata;
                     }
@@ -2127,6 +2154,11 @@ fn resolve_type_expr(
             Ty::Hata
         }
         TypeExpr::Kayit { module, name } => {
+            if module.is_none()
+                && let Some(bound_ty) = type_env.get(&name.key)
+            {
+                return bound_ty.clone();
+            }
             if let Some(m_id) = module {
                 let ms = &reg.mod_scopes[unit_idx];
                 if let Some(&target_idx) = ms.imported.get(&m_id.key) {
@@ -2219,6 +2251,7 @@ struct Checker<'a> {
     capture_env_tys: Vec<Ty>,
     materialized_captures: HashMap<String, VarId>,
     materialized_inits: Vec<TStmt>,
+    type_env: HashMap<String, Ty>,
     diags: Vec<Diagnostic>,
 }
 
@@ -2364,7 +2397,9 @@ impl<'a> Checker<'a> {
                     params: cparams,
                     body,
                 } => return self.check_closure(cparams, body, Some(params), expr.span),
-                ExprKind::FuncRef(id) => return self.check_func_ref(id, Some(params), expr.span),
+                ExprKind::FuncRef { name, type_args } => {
+                    return self.check_func_ref(name, type_args, Some(params), expr.span);
+                }
                 _ => {}
             }
         }
@@ -2399,8 +2434,14 @@ impl<'a> Checker<'a> {
 
         for (i, p) in params.iter().enumerate() {
             let pty = if let Some(te) = &p.ty {
-                let resolved =
-                    resolve_type_expr(te, self.cur_mod, self.reg, p.span, &mut self.diags);
+                let resolved = resolve_type_expr_in_env(
+                    te,
+                    self.cur_mod,
+                    &self.type_env,
+                    self.reg,
+                    p.span,
+                    &mut self.diags,
+                );
                 if let Some(ep) = expected_params
                     && resolved != Ty::Hata
                     && resolved != ep[i]
@@ -2474,6 +2515,7 @@ impl<'a> Checker<'a> {
             capture_env_tys: Vec::new(),
             materialized_captures: HashMap::new(),
             materialized_inits: Vec::new(),
+            type_env: self.type_env.clone(),
             diags: Vec::new(),
         };
 
@@ -2533,8 +2575,145 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn check_func_ref(&mut self, id: &Ident, expected_params: Option<&[Ty]>, span: Span) -> TExpr {
+    fn resolve_func_type_args(
+        &mut self,
+        def: &FuncDefInfo,
+        explicit_type_args: &[TypeExpr],
+        actual_arg_tys: &[Ty],
+        span: Span,
+    ) -> Option<Vec<Ty>> {
+        if def.type_params.is_empty() {
+            if !explicit_type_args.is_empty() {
+                self.diags.push(err(
+                    "K0388",
+                    span,
+                    format!("`{}` işi genel tür parametresi almaz.", def.name.text),
+                ));
+                return None;
+            }
+            return Some(Vec::new());
+        }
+
+        let param_map: HashMap<String, usize> = def
+            .type_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.key.clone(), i))
+            .collect();
+        let mut resolved: Vec<Option<Ty>> = vec![None; def.type_params.len()];
+
+        if !explicit_type_args.is_empty() {
+            if explicit_type_args.len() != def.type_params.len() {
+                self.diags.push(err(
+                    "K0388",
+                    span,
+                    format!(
+                        "`{}` işi {} tür parametresi bekliyor ama {} tane verdin.",
+                        def.name.text,
+                        def.type_params.len(),
+                        explicit_type_args.len()
+                    ),
+                ));
+                return None;
+            }
+            for (i, ta) in explicit_type_args.iter().enumerate() {
+                let ty = resolve_type_expr_in_env(
+                    ta,
+                    self.cur_mod,
+                    &self.type_env,
+                    self.reg,
+                    span,
+                    &mut self.diags,
+                );
+                if ty == Ty::Hata {
+                    return None;
+                }
+                resolved[i] = Some(ty);
+            }
+        }
+
+        for (fp, actual_ty) in def.params.iter().zip(actual_arg_tys.iter()) {
+            let Some(pt_expr) = &fp.ty else {
+                continue;
+            };
+            let gref = resolve_generic_type_expr(
+                pt_expr,
+                def.owner_mod,
+                &param_map,
+                self.reg,
+                fp.name.span,
+                &mut self.diags,
+            )?;
+            let snapshot = resolved.clone();
+            if !unify_generic_type(&gref, actual_ty, self.reg, &mut resolved) {
+                let mut fresh = vec![None; def.type_params.len()];
+                if unify_generic_type(&gref, actual_ty, self.reg, &mut fresh) {
+                    for (idx, (prev_opt, new_opt)) in snapshot.iter().zip(fresh.iter()).enumerate()
+                    {
+                        if let (Some(prev_t), Some(new_t)) = (prev_opt, new_opt)
+                            && prev_t != new_t
+                        {
+                            self.diags.push(terr(
+                                "K0390",
+                                span,
+                                format!(
+                                    "`{}` işinde `{}` tür parametresi için çelişkili türler (`{}` ve `{}`) verildi.",
+                                    def.name.text,
+                                    def.type_params[idx].text,
+                                    prev_t.ad(),
+                                    new_t.ad()
+                                ),
+                            ));
+                            return None;
+                        }
+                    }
+                }
+                self.diags.push(terr(
+                    "K0346",
+                    span,
+                    format!(
+                        "`{}` işinin `{}` parametresi beklenen türle uyuşmuyor (`{}`).",
+                        def.name.text,
+                        fp.name.text,
+                        actual_ty.ad()
+                    ),
+                ));
+                return None;
+            }
+        }
+
+        for (i, slot) in resolved.iter().enumerate() {
+            if slot.is_none() {
+                self.diags.push(err(
+                    "K0389",
+                    span,
+                    format!(
+                        "`{}` işinin `{}` tür parametresi argümanlardan çıkarılamadı; `{}[...]` ile açıkça belirt.",
+                        def.name.text, def.type_params[i].text, def.name.text
+                    ),
+                ));
+                return None;
+            }
+        }
+        Some(resolved.into_iter().map(Option::unwrap).collect())
+    }
+
+    fn check_func_ref(
+        &mut self,
+        id: &Ident,
+        type_args: &[TypeExpr],
+        expected_params: Option<&[Ty]>,
+        span: Span,
+    ) -> TExpr {
         if let Some(v) = self.lookup_closure_var_for_call(&id.key, span) {
+            if !type_args.is_empty() {
+                self.diags.push(err(
+                    "K0388",
+                    span,
+                    format!("`{}` bir kapama değişkenidir; tür argümanı almaz.", id.text),
+                ));
+                return Self::poison(span);
+            }
             if matches!(v.ty, Ty::Is { .. }) {
                 return v;
             }
@@ -2559,7 +2738,7 @@ impl<'a> Checker<'a> {
             return Self::poison(span);
         };
 
-        let arg_tys: Vec<Ty> = if let Some(ep) = expected_params {
+        let (concrete_type_args, arg_tys): (Vec<Ty>, Vec<Ty>) = if let Some(ep) = expected_params {
             if ep.len() != def.params.len() {
                 self.diags.push(terr(
                     "K0345",
@@ -2573,9 +2752,52 @@ impl<'a> Checker<'a> {
                 ));
                 return Self::poison(span);
             }
-            ep.to_vec()
+            let Some(cta) = self.resolve_func_type_args(&def, type_args, ep, span) else {
+                return Self::poison(span);
+            };
+            (cta, ep.to_vec())
+        } else if !def.type_params.is_empty() && !type_args.is_empty() {
+            let Some(cta) = self.resolve_func_type_args(&def, type_args, &[], span) else {
+                return Self::poison(span);
+            };
+            let local_env: HashMap<String, Ty> = def
+                .type_params
+                .iter()
+                .zip(cta.iter())
+                .map(|(tp, ty)| (tp.key.clone(), ty.clone()))
+                .collect();
+            let mut concrete_params = Vec::with_capacity(def.params.len());
+            for fp in &def.params {
+                let Some(pte) = &fp.ty else {
+                    self.diags.push(err(
+                        "K0392",
+                        span,
+                        format!(
+                            "`{}` işinin `{}` parametresi türsüz olduğu için bağlamdan tür çıkarımı gerekir.",
+                            id.text, fp.name.text
+                        ),
+                    ));
+                    return Self::poison(span);
+                };
+                let pt = resolve_type_expr_in_env(
+                    pte,
+                    def.owner_mod,
+                    &local_env,
+                    self.reg,
+                    fp.name.span,
+                    &mut self.diags,
+                );
+                if pt == Ty::Hata {
+                    return Self::poison(span);
+                }
+                concrete_params.push(pt);
+            }
+            (cta, concrete_params)
         } else if def.params.is_empty() {
-            Vec::new()
+            let Some(cta) = self.resolve_func_type_args(&def, type_args, &[], span) else {
+                return Self::poison(span);
+            };
+            (cta, Vec::new())
         } else {
             self.diags.push(err(
                 "K0392",
@@ -2588,7 +2810,9 @@ impl<'a> Checker<'a> {
             return Self::poison(span);
         };
 
-        let Some((target_idx, ret_ty)) = self.instantiate_func(&def, &arg_tys, span) else {
+        let Some((target_idx, ret_ty)) =
+            self.instantiate_func(&def, &concrete_type_args, &arg_tys, span)
+        else {
             return Self::poison(span);
         };
 
@@ -4129,6 +4353,7 @@ impl<'a> Checker<'a> {
             StmtKind::FuncCall {
                 module,
                 name,
+                type_args,
                 args,
                 result_into,
             } => {
@@ -4136,6 +4361,17 @@ impl<'a> Checker<'a> {
                     && let Some(callee_expr) =
                         self.lookup_closure_var_for_call(&name.key, name.span)
                 {
+                    if !type_args.is_empty() {
+                        self.diags.push(err(
+                            "K0388",
+                            name.span,
+                            format!(
+                                "`{}` bir kapama değişkenidir; tür argümanı almaz.",
+                                name.text
+                            ),
+                        ));
+                        return None;
+                    }
                     let Ty::Is { params, ret } = callee_expr.ty.clone() else {
                         self.diags.push(terr(
                             "K0309",
@@ -4298,7 +4534,8 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 if def.params.len() != arg_tys.len() {
-                    let p_names: Vec<&str> = def.params.iter().map(|p| p.text.as_str()).collect();
+                    let p_names: Vec<&str> =
+                        def.params.iter().map(|p| p.name.text.as_str()).collect();
                     self.diags.push(err(
                         "K0345",
                         s.span,
@@ -4312,7 +4549,10 @@ impl<'a> Checker<'a> {
                     ));
                     return None;
                 }
-                let (func_idx, ret_ty) = self.instantiate_func(&def, &arg_tys, s.span)?;
+                let concrete_type_args =
+                    self.resolve_func_type_args(&def, type_args, &arg_tys, s.span)?;
+                let (func_idx, ret_ty) =
+                    self.instantiate_func(&def, &concrete_type_args, &arg_tys, s.span)?;
                 let res_var = if let Some(res_id) = result_into {
                     let Some(rty) = ret_ty else {
                         self.diags.push(terr(
@@ -5186,6 +5426,7 @@ impl<'a> Checker<'a> {
                     capture_env_tys: Vec::new(),
                     materialized_captures: HashMap::new(),
                     materialized_inits: Vec::new(),
+                    type_env: HashMap::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -5702,6 +5943,7 @@ impl<'a> Checker<'a> {
                     capture_env_tys: Vec::new(),
                     materialized_captures: HashMap::new(),
                     materialized_inits: Vec::new(),
+                    type_env: HashMap::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -5745,6 +5987,7 @@ impl<'a> Checker<'a> {
                     capture_env_tys: Vec::new(),
                     materialized_captures: HashMap::new(),
                     materialized_inits: Vec::new(),
+                    type_env: HashMap::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -5861,6 +6104,7 @@ impl<'a> Checker<'a> {
                     capture_env_tys: Vec::new(),
                     materialized_captures: HashMap::new(),
                     materialized_inits: Vec::new(),
+                    type_env: HashMap::new(),
                     diags: Vec::new(),
                 };
                 let tbody = sub.block_stmts(body, false);
@@ -6638,7 +6882,14 @@ impl<'a> Checker<'a> {
         }
         let mut resolved = Vec::with_capacity(type_args.len());
         for a in type_args {
-            let t = resolve_type_expr(a, self.cur_mod, self.reg, span, &mut self.diags);
+            let t = resolve_type_expr_in_env(
+                a,
+                self.cur_mod,
+                &self.type_env,
+                self.reg,
+                span,
+                &mut self.diags,
+            );
             if t == Ty::Hata {
                 return None;
             }
@@ -7045,9 +7296,10 @@ impl<'a> Checker<'a> {
                 }
                 let mut resolved = Vec::with_capacity(type_args.len());
                 for a in type_args {
-                    let t = resolve_type_expr(
+                    let t = resolve_type_expr_in_env(
                         a,
                         self.cur_mod,
+                        &self.type_env,
                         self.reg,
                         record_type.span,
                         &mut self.diags,
@@ -7233,10 +7485,18 @@ impl<'a> Checker<'a> {
     fn instantiate_func(
         &mut self,
         def: &FuncDefInfo,
+        type_args: &[Ty],
         arg_tys: &[Ty],
         call_span: Span,
     ) -> Option<(usize, Option<Ty>)> {
-        let key = (def.global_key.clone(), arg_tys.to_vec());
+        let mut instance_key = if def.type_params.is_empty() {
+            arg_tys.to_vec()
+        } else {
+            let mut k = type_args.to_vec();
+            k.extend_from_slice(arg_tys);
+            k
+        };
+        let key = (def.global_key.clone(), std::mem::take(&mut instance_key));
         if let Some(&idx) = self.reg.instances.get(&key) {
             return match self.reg.states[idx].clone() {
                 InstState::Done(r) => Some((idx, r)),
@@ -7253,6 +7513,38 @@ impl<'a> Checker<'a> {
                     None
                 }
             };
+        }
+
+        let depths: Vec<usize> = type_args
+            .iter()
+            .chain(arg_tys.iter())
+            .map(|t| self.reg.ty_depth(t))
+            .collect();
+        if depths.iter().copied().max().unwrap_or(0) >= MAX_TYPE_DEPTH {
+            self.diags.push(terr(
+                "K0348",
+                call_span,
+                format!(
+                    "`{}` işi için tür iç içelik derinliği sınırı ({MAX_TYPE_DEPTH}) aşıldı; sonsuz tür büyümesi engellendi.",
+                    def.name.text
+                ),
+            ));
+            return None;
+        }
+        for (active_gk, prev_depths) in &self.reg.active_func_insts {
+            if active_gk == &def.global_key
+                && depths.iter().zip(prev_depths.iter()).any(|(d, pd)| d > pd)
+            {
+                self.diags.push(terr(
+                    "K0348",
+                    call_span,
+                    format!(
+                        "`{}` işi sürekli büyüyen tür argümanıyla özyinelemeli çağrılamaz; sonsuz tür üretimi engellendi.",
+                        def.name.text
+                    ),
+                ));
+                return None;
+            }
         }
 
         let active_count = self
@@ -7277,25 +7569,34 @@ impl<'a> Checker<'a> {
         self.reg.instances.insert(key, idx);
         self.reg.states.push(InstState::Checking(None));
         self.reg.funcs.push(None);
+        self.reg
+            .active_func_insts
+            .push((def.global_key.clone(), depths));
 
         let mut f_vars = Vec::with_capacity(def.params.len());
         let mut f_scope = HashMap::new();
         for (i, (p, ty)) in def.params.iter().zip(arg_tys.iter()).enumerate() {
             let vid = VarId(i as u32);
             f_vars.push(VarInfo {
-                name: p.text.clone(),
+                name: p.name.text.clone(),
                 ty: ty.clone(),
                 readonly: false,
                 is_const: false,
             });
             f_scope.insert(
-                p.key.clone(),
+                p.name.key.clone(),
                 Binding {
                     id: vid,
-                    def_span: p.span,
+                    def_span: p.name.span,
                 },
             );
         }
+        let fn_type_env: HashMap<String, Ty> = def
+            .type_params
+            .iter()
+            .zip(type_args.iter())
+            .map(|(tp, ty)| (tp.key.clone(), ty.clone()))
+            .collect();
 
         let mut fc = Checker {
             sm: self.sm,
@@ -7315,12 +7616,14 @@ impl<'a> Checker<'a> {
             capture_env_tys: Vec::new(),
             materialized_captures: HashMap::new(),
             materialized_inits: Vec::new(),
+            type_env: fn_type_env,
             diags: Vec::new(),
         };
         let body = fc.block_stmts(&def.body, false);
         let ret_ty = fc.cur_ret.clone();
         let f_vars_done = fc.vars;
         let f_diags = fc.diags;
+        self.reg.active_func_insts.pop();
 
         self.diags.extend(f_diags);
         self.reg.states[idx] = InstState::Done(ret_ty.clone());
@@ -7905,7 +8208,9 @@ impl<'a> Checker<'a> {
                 }
             },
             ExprKind::Closure { params, body } => self.check_closure(params, body, None, span),
-            ExprKind::FuncRef(id) => self.check_func_ref(id, None, span),
+            ExprKind::FuncRef { name, type_args } => {
+                self.check_func_ref(name, type_args, None, span)
+            }
             ExprKind::Unary(UnOp::Neg, inner) => {
                 let v = self.expr(inner);
                 if v.ty == Ty::Hata {
