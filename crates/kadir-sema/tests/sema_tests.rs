@@ -786,3 +786,136 @@ tamamdır.
         "K0348",
     );
 }
+
+#[test]
+fn asama12f_b_genel_isler_ve_tur_cikarimi() {
+    let ok_src = r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+DiziKutusu[eleman] diye bir tür tanımla:
+    öğeler Liste[eleman] türünde olsun.
+    varsayılan Seçenek[eleman] türünde olsun.
+tamamdır.
+
+Çift[A, B] diye bir tür tanımla:
+    ilk A türünde olsun.
+    ikinci B türünde olsun.
+tamamdır.
+
+kutula[T] diye bir iş oluştur:
+    x T değeri al.
+    k diye bir Kutu[T] oluştur:
+        değer x olsun.
+        etiket "oto" olsun.
+    tamamdır.
+    k sonucunu geri ver.
+tamamdır.
+
+aynı_mı[T] diye bir iş oluştur:
+    birinci T değeri ve ikinci T değeri al.
+    birinci ikinci'ye eşit sonucunu geri ver.
+tamamdır.
+
+kopyala_liste[T] diye bir iş oluştur:
+    girdi T listesi al.
+    girdi'yi (öğe alıp öğe) ile dönüştür, sonucu yeni_liste olarak aklında tut.
+    yeni_liste sonucunu geri ver.
+tamamdır.
+
+kutudan_seceneğe[T] diye bir iş oluştur:
+    k Kutu[T] değeri al.
+    Seçenek[T]::Var(k'nin değer) sonucunu geri ver.
+tamamdır.
+
+ic_ice_al[T, H] diye bir iş oluştur:
+    dk DiziKutusu[Seçenek[T]] değeri ve cf Çift[T, Liste[H]] değeri al.
+    cf'nin ilk sonucunu geri ver.
+tamamdır.
+
+bos_secenek[T] diye bir iş oluştur:
+    Seçenek[T]::Yok sonucunu geri ver.
+tamamdır.
+
+kutula işini 42 ile yap, sonucu k1 olarak aklında tut.
+kutula[tam sayı] işini 99 ile yap, sonucu k1_b olarak aklında tut.
+kutula işini "merhaba" ile yap, sonucu k2 olarak aklında tut.
+aynı_mı işini 5 ve 5 ile yap, sonucu es1 olarak aklında tut.
+kopyala_liste işini [1, 2, 3] ile yap, sonucu l2 olarak aklında tut.
+kutudan_seceneğe işini k1 ile yap, sonucu s1 olarak aklında tut.
+bos_secenek[tam sayı] işini yap, sonucu bs olarak aklında tut.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let p = kadir_syntax::parse(&sm.text);
+    assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+    let c = kadir_sema::check(&p.program, &sm);
+    assert!(!c.has_errors(), "{:?}", c.diagnostics);
+
+    // K0388: yanlış tür argümanı sayısı
+    sema_err(
+        r#"
+kimlik[T] diye bir iş oluştur:
+    x T değeri al.
+    x sonucunu geri ver.
+tamamdır.
+kimlik[tam sayı, metin] işini 1 ile yap, sonucu r olarak aklında tut.
+"#,
+        "K0388",
+    );
+
+    // K0390: çelişkili argüman türleri
+    sema_err(
+        r#"
+aynı_mı[T] diye bir iş oluştur:
+    birinci T değeri ve ikinci T değeri al.
+    birinci ikinci'ye eşit sonucunu geri ver.
+tamamdır.
+aynı_mı işini 10 ve "on" ile yap, sonucu r olarak aklında tut.
+"#,
+        "K0390",
+    );
+
+    // K0389: yalnızca dönüş türünde geçen parametre çıkarılamaz
+    sema_err(
+        r#"
+bos_secenek[T] diye bir iş oluştur:
+    Seçenek[T]::Yok sonucunu geri ver.
+tamamdır.
+bos_secenek işini yap, sonucu r olarak aklında tut.
+"#,
+        "K0389",
+    );
+
+    // K0348: sonsuz büyüyen recursive tür zinciri (f[T] -> f[Kutu[T]])
+    sema_err(
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+tamamdır.
+buyuyen[T] diye bir iş oluştur:
+    x T değeri al.
+    k diye bir Kutu[T] oluştur:
+        değer x olsun.
+    tamamdır.
+    buyuyen işini k ile yap, sonucu s olarak aklında tut.
+    1 sonucunu geri ver.
+tamamdır.
+buyuyen işini 5 ile yap, sonucu r olarak aklında tut.
+"#,
+        "K0348",
+    );
+
+    // K0392: belirsiz genel iş referansı
+    sema_err(
+        r#"
+kimlik[T] diye bir iş oluştur:
+    x T değeri al.
+    x sonucunu geri ver.
+tamamdır.
+f kimlik işi olsun.
+"#,
+        "K0392",
+    );
+}
