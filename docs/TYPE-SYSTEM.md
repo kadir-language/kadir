@@ -50,3 +50,9 @@ Parametre türleri yazılmaz. Her **farklı argüman türü demeti** için iş g
 6. **İş gövdesi izole kapsamdır:** üst düzeyde tanımlı değişkenler **iş içinde görünmez** (ne okunur ne güncellenir); yalnızca parametreler ve iş içindeki tanımlar görünür. Bu, D-02'nin gölgeleme yasağıyla **çelişmez**: iş gövdesi dış kapsamı hiç görmediği için parametre/yerel adı üst düzeydeki adla aynı olabilir (örn. üst düzeyde `toplam`, işte yine `toplam`). (Önceki taslakta "dışarısı okunabilir" yazıyordu; kaldırıldı: bu hem global durum sürprizi hem D-02 ile çelişki üretiyordu.)
 7. **Kesin atanma:** bir dalda tanımlanan değişken yalnızca o dalda vardır (madde 5). Dış kapsamdaki değişken tüm dallarda tanımlıdır.
 8. İşler üst düzeyde tanımlanır; iş adları ayrı bir ad uzayındadır (iş `topla` ile değişken `topla` çakışmaz) ama bir iş adı değişken ile aynı olursa uyarı.
+
+## 9. Aşama 12E — İş Türü (`Ty::Is`) ve Closure Yakalama Kuralları
+- **Birinci sınıf iş türü:** Sema'da `Ty::Is { params, ret }` (IR'da RC yönetimli `Ty::Func`; gizli ilk parametre `Ty::EnvPtr` kullanıcı türü olarak görünmez).
+- **İzole isimli iş vs. lexical closure:** İsimli `diye bir iş oluştur:` gövdeleri dış kapsamı görmemeye devam eder. Anonim closure'lar yalnızca tanımlandıkları sözcüksel kapsamdaki görünür dış değişkenleri **değerle** yakalar.
+- **Salt okunurluk ve tanım kuralları:** Yakalanan dış değişken closure içinden değiştirilemez (`K0395`). Closure'lar kendi adını yakalayamaz (özyinelemeli closure ilk sürümde yok), karşılaştırılamaz (`K0393`) ve doğrudan yazdırılamaz (`K0394`).
+- **İsimli iş değeri (`AD işi`):** Tekil somut imzaya bağlandığında (ör. `süz`/`dönüştür`/`katla` veya yüksek dereceli çağrı argümanı) sıfır-yakalamalı `KadirKapama` sarıcısına dönüştürülür; bağlamsız belirsiz referans `K0392` ile reddedilir.
