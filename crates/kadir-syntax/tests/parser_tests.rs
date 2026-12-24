@@ -310,3 +310,38 @@ fn kapama_ve_yuksek_dereceli_is_ayristirma() {
     err_code("f (x alıp) olsun.", "K0237");
     err_code("f bir iş olarak x sayısını alıp tamamdır.", "K0205");
 }
+
+#[test]
+fn asama12f_a_genel_turler_ayristirma() {
+    ok(r#"
+        Kutu[T] diye bir tür tanımla:
+            değer T türünde olsun.
+            etiket metin türünde olsun.
+        tamamdır.
+
+        Çift[A, B] diye bir tür tanımla:
+            ilk A türünde olsun.
+            ikinci B türünde olsun.
+        tamamdır.
+
+        durum BağlıListe[T]:
+            BoşHal
+            Düğüm(değer: T, sonraki: BağlıListe[T])
+        tamamdır.
+
+        k1 diye bir Kutu[tam sayı] oluştur:
+            değer 42 olsun.
+            etiket "sayı" olsun.
+        tamamdır.
+
+        k2 diye bir Kutu oluştur:
+            değer "merhaba" olsun.
+            etiket "yazı" olsun.
+        tamamdır.
+    "#);
+
+    err_code(
+        "Kutu[T, T] diye bir tür tanımla:\n    x T türünde olsun.\ntamamdır.",
+        "K0261",
+    );
+}
