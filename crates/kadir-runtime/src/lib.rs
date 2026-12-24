@@ -18,6 +18,7 @@ pub mod http_istemci;
 pub mod http_sunucu;
 #[cfg(feature = "json")]
 pub mod json;
+pub mod kapama;
 pub mod kayit;
 pub mod liste;
 pub mod metin;
@@ -33,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 pub use abi::*;
 use durum::{KadirDurum, durum_esit, durum_release_ic};
+use kapama::{KadirKapama, kapama_release_ic};
 use kayit::{KadirKayit, kayit_esit, kayit_release_ic};
 use liste::{KadirListe, liste_esit, liste_release_ic};
 use sozluk::{KadirSozluk, sozluk_esit, sozluk_release_ic};
@@ -143,6 +145,10 @@ pub unsafe extern "C" fn kadir_nesne_release(p: *mut c_void) {
         TUR_DURUM => {
             // SAFETY: `tur == TUR_DURUM`.
             unsafe { durum_release_ic(p as *mut KadirDurum) };
+        }
+        TUR_KAPAMA => {
+            // SAFETY: `tur == TUR_KAPAMA`.
+            unsafe { kapama_release_ic(p as *mut KadirKapama) };
         }
         #[cfg(feature = "json")]
         crate::abi::TUR_JSON => {
