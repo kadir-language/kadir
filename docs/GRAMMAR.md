@@ -100,3 +100,9 @@ Cümle sınırlarında senkronize: bir cümlede hata bulunursa sonraki `.`/`tama
   - `L'yi PRED ile süz, sonucu OUT olarak aklında tut.`
   - `L'yi MAPPER ile dönüştür, sonucu OUT olarak aklında tut.`
   - `L'yi INIT başlangıcıyla FOLDER ile katla, sonucu OUT olarak aklında tut.`
+
+## 9. Aşama 12F-A & 12F-B — Kullanıcı Tanımlı Genel Türler ve Genel İşler
+- **Parametrik kayıt:** `AD[T, H] diye bir tür tanımla: ... tamamdır.` (`AD diye bir Kutu[tam sayı] oluştur:` veya çıkarımlı `AD diye bir Kutu oluştur:`)
+- **Parametrik enum:** `durum AD[T, H]: ... tamamdır.`
+- **Genel iş:** `AD[T, H] diye bir iş oluştur: x T değeri al. ... tamamdır.` (`girdi T listesi al.`, `f (T -> U) değeri al.`)
+- **Genel iş çağrısı & referansı:** `AD[tam sayı] işini ... yap.` veya çıkarımlı `AD işini ... yap.`, birinci sınıf `AD[tam sayı] işi`.
