@@ -2604,3 +2604,163 @@ carpim de.
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn asama12f_a_genel_kayit_enum_ve_oz_yinelemeli_bagli_liste() {
+    let dir = std::env::temp_dir().join("kadir_12f_a_native_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ak = dir.join("genel_turler.ak");
+    let exe = dir.join("genel_turler");
+
+    std::fs::write(
+        &ak,
+        r#"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+Çift[A, B] diye bir tür tanımla:
+    ilk A türünde olsun.
+    ikinci B türünde olsun.
+tamamdır.
+
+DiziKutusu[eleman] diye bir tür tanımla:
+    öğeler Liste[eleman] türünde olsun.
+    varsayılan Seçenek[eleman] türünde olsun.
+tamamdır.
+
+durum SonucKutusu[T, H]:
+    Dolu(değer: T)
+    Hatalı(mesaj: H)
+    BosHal
+tamamdır.
+
+durum BağlıListe[T]:
+    ListeBos
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+durum CiftAgac[T]:
+    Yaprak
+    Dal(deger: T, diger: TekAgac[T])
+tamamdır.
+
+durum TekAgac[T]:
+    Son
+    Adim(deger: T, alt: CiftAgac[T])
+tamamdır.
+
+k_tam diye bir Kutu[tam sayı] oluştur:
+    değer 42 olsun.
+    etiket "tam" olsun.
+tamamdır.
+k_tam'ın değeri de.
+
+k_metin diye bir Kutu[metin] oluştur:
+    değer "merhaba" olsun.
+    etiket "yazı" olsun.
+tamamdır.
+k_metin'in değeri de.
+
+k_cikarim diye bir Kutu oluştur:
+    değer 77 olsun.
+    etiket "otomatik" olsun.
+tamamdır.
+k_cikarim'ın değeri de.
+
+k_ic diye bir Kutu[Kutu[metin]] oluştur:
+    değer k_metin olsun.
+    etiket "iç" olsun.
+tamamdır.
+k_ic'in değeri'nin değeri de.
+
+cift1 diye bir Çift[tam sayı, metin] oluştur:
+    ilk 9 olsun.
+    ikinci "dokuz" olsun.
+tamamdır.
+cift1'in ikinci de.
+
+dk1 diye bir DiziKutusu[Seçenek[tam sayı]] oluştur:
+    öğeler [Seçenek[tam sayı]::Var(100)] olsun.
+    varsayılan Seçenek[Seçenek[tam sayı]]::Yok olsun.
+tamamdır.
+dk_ogeler dk1'in öğeler olsun.
+dk_ogeler'in eleman sayısı de.
+
+sk1 SonucKutusu[tam sayı, metin]::Dolu(55) olsun.
+sk1 eşle:
+    SonucKutusu::Dolu(d) =>
+        d de.
+    SonucKutusu::Hatalı(m) =>
+        m de.
+    SonucKutusu::BosHal =>
+        0 de.
+tamamdır.
+
+bl BağlıListe[tam sayı]::Dugum(10, BağlıListe[tam sayı]::Dugum(20, BağlıListe[tam sayı]::ListeBos)) olsun.
+bl eşle:
+    BağlıListe::Dugum(ilk_v, kuyruk) =>
+        ilk_v de.
+        kuyruk eşle:
+            BağlıListe::Dugum(ikinci_v, _) =>
+                ikinci_v de.
+            BağlıListe::ListeBos =>
+                0 de.
+        tamamdır.
+    BağlıListe::ListeBos =>
+        0 de.
+tamamdır.
+
+ca CiftAgac[tam sayı]::Dal(33, TekAgac[tam sayı]::Adim(44, CiftAgac[tam sayı]::Yaprak)) olsun.
+ca eşle:
+    CiftAgac::Dal(v, _) =>
+        v de.
+    CiftAgac::Yaprak =>
+        0 de.
+tamamdır.
+
+lk1 diye bir Kutu[Liste[tam sayı]] oluştur:
+    değer [1, 2, 3] olsun.
+    etiket "liste" olsun.
+tamamdır.
+lk2 lk1 olsun.
+lk2_l lk2'nin değeri olsun.
+lk2_l'ye 4 ekle.
+lk2'nin değeri artık lk2_l olsun.
+lk1_l lk1'in değeri olsun.
+lk1_l'nin eleman sayısı de.
+lk2_l2 lk2'nin değeri olsun.
+lk2_l2'nin eleman sayısı de.
+"#,
+    )
+    .unwrap();
+
+    let comp = Command::new(kadir_bin())
+        .args(["derle", ak.to_str().unwrap(), "-o", exe.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&exe)
+        .env("KADIR_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        out.trim(),
+        "42\nmerhaba\n77\nmerhaba\ndokuz\n1\n55\n10\n20\n33\n3\n4"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
