@@ -297,9 +297,35 @@ tamamdır.
 - **Eksiksiz durum kontrolü (Exhaustiveness):** Derleyici Maranget desen matrisiyle `eşle` bloğunun tüm durumları ve iç içe varyantları kapsayıp kapsamadığını derleme zamanında denetler. Eksik durum varsa (`Renk::Mavi` gibi) eksik varyant adlarını Türkçe hata mesajıyla bildirir (`K0387`).
 - **Ulaşılamayan kollar (`K0386`):** `_` sonrasında gelen veya önceki kollar tarafından zaten kapsanan yinelemeli desenler derleme hatası verir.
 - **Kapsam ve bellek:** Her kol kendi izole kapsamına sahiptir; bağlanan değişkenler kol dışında erişilemez (`K0301`) ve dış değişkenleri gölgeleyemez (`K0304`). İncelenen ifade (`scrutinee`) yalnızca bir kez değerlendirilir ve COW değer semantiği korunur.
-- **Sonraki alt aşama:** `Seçenek[T]` ve `Sonuç[T, H]` (12D) sonraki alt aşamada eklenecektir.
+- **Sonraki alt aşama:** Closure ve yüksek dereceli işler (12E) sonraki alt aşamada eklenecektir.
 
-## 23. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
+## 23. `Seçenek[T]` ve `Sonuç[T, H]` (Durum: Uygulandı · Test edildi · Linux x86-64 Native doğrulandı — Aşama 12D)
+```kadir
+s1 Seçenek::Var(42) olsun.
+s2 Seçenek[tam sayı]::Yok olsun.
+
+s1 eşle:
+    Seçenek::Var(değer) =>
+        değer de.
+    Seçenek::Yok =>
+        0 de.
+tamamdır.
+
+r1 Sonuç[tam sayı, metin]::Başarılı(100) olsun.
+r2 Sonuç[tam sayı, metin]::Başarısız("geçersiz") olsun.
+
+r2 eşle:
+    Sonuç::Başarılı(d) =>
+        d de.
+    Sonuç::Başarısız(hata) =>
+        hata de.
+tamamdır.
+```
+- **Parametrik ADT Çekirdeği:** `Seçenek[T]` (`Var(değer: T)`, `Yok`) ve `Sonuç[T, H]` (`Başarılı(değer: T)`, `Başarısız(hata: H)`) yerleşik parametrik `durum` şablonları olarak `kadir-sema` aşamasında somut `Ty::Enum(id)` türlerine monomorphize edilir.
+- **`yok` Kuralı:** `yok` değeri genel bir boş referans olarak açılmamıştır (`x yok olsun.` reddedilir); isteğe bağlı değerler `Seçenek[T]` ile modellenir.
+- **Tür Çıkarımı ve Açık Tür Argümanı:** `Seçenek::Var(42)` gibi tek argümanlı kurucularda `T` çıkarılır; `Seçenek[tam sayı]::Yok` ve `Sonuç[tam sayı, metin]::Başarılı(100)` gibi durumlarda tür argümanları açık yazılır. `eşle` kollarında `Seçenek::Var(x)` / `Sonuç::Başarılı(d)` yazmak yeterlidir.
+
+## 24. Harici paketler (Aşama 9F ✅) ve sonraya bırakılanlar ⏳
 - **Harici paket kullanımı (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):**
   - Tireli paketler ve alt modüller tırnaklı yazılır ve `olarak` takma adı zorunludur: `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.`
   - Tire içermeyen tek adlı paketlerde takma ad isteğe bağlıdır: `matematik kütüphanesini kullan.` veya `matematik kütüphanesini mat olarak kullan.`
