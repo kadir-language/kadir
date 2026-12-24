@@ -262,6 +262,32 @@ pub struct TStmt {
 }
 
 #[derive(Clone, Debug)]
+pub enum TPatternKind {
+    Wildcard,
+    Bind {
+        var: VarId,
+        ty: Ty,
+    },
+    EnumVariant {
+        enum_id: u32,
+        tag: u16,
+        fields: Vec<(u32, Ty, TPattern)>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TPattern {
+    pub kind: TPatternKind,
+    pub ty: Ty,
+}
+
+#[derive(Clone, Debug)]
+pub struct TMatchArm {
+    pub pattern: TPattern,
+    pub body: Vec<TStmt>,
+}
+
+#[derive(Clone, Debug)]
 pub enum TStmtKind {
     /// İlk değer ataması (yeni değişken).
     Define(VarId, TExpr),
@@ -271,6 +297,10 @@ pub enum TStmtKind {
     If {
         arms: Vec<(TExpr, Vec<TStmt>)>,
         otherwise: Option<Vec<TStmt>>,
+    },
+    Match {
+        scrutinee: TExpr,
+        arms: Vec<TMatchArm>,
     },
     RepeatCount {
         count: TExpr,
@@ -2149,6 +2179,7 @@ impl<'a> Checker<'a> {
                     span: s.span,
                 })
             }
+            StmtKind::Match { scrutinee, arms } => self.check_match_stmt(scrutinee, arms, s.span),
             StmtKind::RepeatCount { count, body } => {
                 let c = self.expr(count);
                 if c.ty != Ty::Tam && c.ty != Ty::Hata {
@@ -4234,6 +4265,318 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn check_match_stmt(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Option<TStmt> {
+        let scrut = self.expr(scrutinee);
+        if scrut.ty == Ty::Hata {
+            return None;
+        }
+        if !matches!(scrut.ty, Ty::Enum(_)) {
+            self.diags.push(terr(
+                "K0380",
+                scrutinee.span,
+                format!(
+                    "`eşle` yalnızca bir durum (`durum`) değeri üzerinde kullanılabilir; burada `{}` var.",
+                    scrut.ty.ad()
+                ),
+            ));
+            return None;
+        }
+
+        let mut t_arms = Vec::with_capacity(arms.len());
+        let mut seen_rows: Vec<Vec<MatPat>> = Vec::new();
+        let mut all_pats_ok = true;
+
+        for arm in arms {
+            self.scopes.push(HashMap::new());
+            let mut seen_binds = std::collections::HashSet::new();
+            let pat_res = self.check_pattern(&arm.pattern, &scrut.ty, &mut seen_binds);
+            let body = self.block_stmts(&arm.body, false);
+            let scope = self.scopes.pop().expect("kapsam yığını boş olamaz");
+            for (k, b) in scope {
+                self.dead
+                    .insert(k, (self.vars[b.id.0 as usize].name.clone(), b.def_span));
+            }
+
+            match pat_res {
+                Some((tpat, mpat)) => {
+                    if !is_useful(
+                        &seen_rows,
+                        std::slice::from_ref(&mpat),
+                        std::slice::from_ref(&scrut.ty),
+                        &self.reg.enums,
+                    ) {
+                        self.diags.push(err(
+                            "K0386",
+                            arm.pattern.span,
+                            "Bu eşleştirme koluna hiçbir zaman ulaşılamaz; önceki kollar bu durumu zaten kapsıyor.",
+                        ));
+                    }
+                    seen_rows.push(vec![mpat]);
+                    t_arms.push(TMatchArm {
+                        pattern: tpat,
+                        body,
+                    });
+                }
+                None => {
+                    all_pats_ok = false;
+                }
+            }
+        }
+
+        if all_pats_ok {
+            let missing = collect_missing_witnesses(&seen_rows, &scrut.ty, &self.reg.enums);
+            if !missing.is_empty() {
+                let joined = missing.join(", ");
+                self.diags.push(err(
+                    "K0387",
+                    span,
+                    format!("Bu eşlemede şu durumlar eksik: {joined}."),
+                ));
+            }
+        }
+
+        Some(TStmt {
+            kind: TStmtKind::Match {
+                scrutinee: scrut,
+                arms: t_arms,
+            },
+            span,
+        })
+    }
+
+    fn check_pattern(
+        &mut self,
+        pat: &Pattern,
+        expected: &Ty,
+        seen_binds: &mut std::collections::HashSet<String>,
+    ) -> Option<(TPattern, MatPat)> {
+        match &pat.kind {
+            PatternKind::Wildcard => Some((
+                TPattern {
+                    kind: TPatternKind::Wildcard,
+                    ty: expected.clone(),
+                },
+                MatPat::Wild,
+            )),
+            PatternKind::Bind(id) => {
+                if !seen_binds.insert(id.key.clone()) {
+                    self.diags.push(err(
+                        "K0385",
+                        id.span,
+                        format!(
+                            "`{}` bağlama adı aynı desende birden fazla kez kullanılamaz.",
+                            id.text
+                        ),
+                    ));
+                    return None;
+                }
+                if let Some(prev) = self.lookup(&id.key) {
+                    let line = self.sm.line_col(prev.def_span.start).0;
+                    let shown = self.vars[prev.id.0 as usize].name.clone();
+                    self.diags.push(err(
+                        "K0304",
+                        id.span,
+                        format!(
+                            "`{shown}` zaten var ({line}. satırda tanımlamıştın). Başka bir ad kullan."
+                        ),
+                    ));
+                    return None;
+                }
+                let vid = VarId(self.vars.len() as u32);
+                self.vars.push(VarInfo {
+                    name: id.text.clone(),
+                    ty: expected.clone(),
+                    readonly: false,
+                    is_const: false,
+                });
+                self.scopes.last_mut().expect("kapsam").insert(
+                    id.key.clone(),
+                    Binding {
+                        id: vid,
+                        def_span: id.span,
+                    },
+                );
+                Some((
+                    TPattern {
+                        kind: TPatternKind::Bind {
+                            var: vid,
+                            ty: expected.clone(),
+                        },
+                        ty: expected.clone(),
+                    },
+                    MatPat::Wild,
+                ))
+            }
+            PatternKind::EnumVariant {
+                module,
+                enum_type,
+                variant,
+                args,
+            } => {
+                let Ty::Enum(expected_eid) = *expected else {
+                    if *expected != Ty::Hata {
+                        self.diags.push(terr(
+                            "K0381",
+                            pat.span,
+                            format!(
+                                "`{}` türünde durum deseni kullanılamaz; yalnızca değişken adı veya `_` yazabilirsin.",
+                                expected.ad()
+                            ),
+                        ));
+                    }
+                    return None;
+                };
+                let resolved_eid = self.resolve_enum_ref(module.as_ref(), enum_type)?;
+                if resolved_eid != expected_eid {
+                    let expected_name = self.reg.enums[expected_eid as usize].name.clone();
+                    let got_name = self.reg.enums[resolved_eid as usize].name.clone();
+                    self.diags.push(terr(
+                        "K0382",
+                        pat.span,
+                        format!(
+                            "Bu eşlemede `{expected_name}` durumu bekleniyordu ama `{got_name}` desenini yazdın."
+                        ),
+                    ));
+                    return None;
+                }
+                let schema = self.reg.enums[expected_eid as usize].clone();
+                let Some(var_schema) = schema.variants.iter().find(|v| v.key == variant.key) else {
+                    self.diags.push(err(
+                        "K0373",
+                        variant.span,
+                        format!(
+                            "`{}` durumunda `{}` adında bir seçenek yok.",
+                            schema.name, variant.text
+                        ),
+                    ));
+                    return None;
+                };
+                let n_fields = var_schema.fields.len();
+                let any_named = args.iter().any(|a| a.field_name.is_some());
+                let all_named = args.iter().all(|a| a.field_name.is_some());
+                if !args.is_empty() && any_named && !all_named {
+                    self.diags.push(err(
+                        "K0384",
+                        pat.span,
+                        "Durum deseninde adlandırılmış ve konumsal alanlar karıştırılamaz.",
+                    ));
+                    return None;
+                }
+
+                let mut ordered_pats: Vec<Option<&Pattern>> = vec![None; n_fields];
+                if all_named && !args.is_empty() {
+                    let mut ok = true;
+                    for a in args {
+                        let fname = a.field_name.as_ref().unwrap();
+                        let Some(idx) = var_schema.fields.iter().position(|f| f.key == fname.key)
+                        else {
+                            self.diags.push(err(
+                                "K0357",
+                                fname.span,
+                                format!(
+                                    "`{}::{}` seçeneğinde `{}` adında bir alan yok.",
+                                    schema.name, var_schema.name, fname.text
+                                ),
+                            ));
+                            ok = false;
+                            continue;
+                        };
+                        if ordered_pats[idx].is_some() {
+                            self.diags.push(err(
+                                "K0358",
+                                fname.span,
+                                format!(
+                                    "`{}` alanı desende birden fazla kez verildi.",
+                                    var_schema.fields[idx].name
+                                ),
+                            ));
+                            ok = false;
+                            continue;
+                        }
+                        ordered_pats[idx] = Some(&a.pattern);
+                    }
+                    if !ok {
+                        return None;
+                    }
+                    for (idx, slot) in ordered_pats.iter().enumerate() {
+                        if slot.is_none() {
+                            self.diags.push(err(
+                                "K0359",
+                                pat.span,
+                                format!(
+                                    "`{}::{}` deseninde `{}` alanı eksik bırakıldı.",
+                                    schema.name, var_schema.name, var_schema.fields[idx].name
+                                ),
+                            ));
+                            ok = false;
+                        }
+                    }
+                    if !ok {
+                        return None;
+                    }
+                } else {
+                    if args.len() != n_fields {
+                        self.diags.push(err(
+                            "K0383",
+                            pat.span,
+                            format!(
+                                "`{}::{}` seçeneği {} alan bekliyor ama {} desen verdin.",
+                                schema.name,
+                                var_schema.name,
+                                n_fields,
+                                args.len()
+                            ),
+                        ));
+                        return None;
+                    }
+                    for (idx, a) in args.iter().enumerate() {
+                        ordered_pats[idx] = Some(&a.pattern);
+                    }
+                }
+
+                let mut t_fields = Vec::with_capacity(n_fields);
+                let mut m_sub = Vec::with_capacity(n_fields);
+                let mut ok = true;
+                for (idx, sub_opt) in ordered_pats.into_iter().enumerate() {
+                    let sub_pat = sub_opt.unwrap();
+                    let fty = var_schema.fields[idx].ty.clone();
+                    match self.check_pattern(sub_pat, &fty, seen_binds) {
+                        Some((tp, mp)) => {
+                            t_fields.push((idx as u32, fty, tp));
+                            m_sub.push(mp);
+                        }
+                        None => ok = false,
+                    }
+                }
+                if !ok {
+                    return None;
+                }
+
+                Some((
+                    TPattern {
+                        kind: TPatternKind::EnumVariant {
+                            enum_id: expected_eid,
+                            tag: var_schema.tag,
+                            fields: t_fields,
+                        },
+                        ty: expected.clone(),
+                    },
+                    MatPat::Ctor {
+                        enum_id: expected_eid,
+                        tag: var_schema.tag,
+                        arity: n_fields,
+                        sub: m_sub,
+                    },
+                ))
+            }
+        }
+    }
+
     fn check_enum_create_block(
         &mut self,
         module: Option<&Ident>,
@@ -5621,4 +5964,211 @@ impl<'a> Checker<'a> {
             }
         }
     }
+}
+
+#[derive(Clone, Debug)]
+enum MatPat {
+    Wild,
+    Ctor {
+        enum_id: u32,
+        tag: u16,
+        arity: usize,
+        sub: Vec<MatPat>,
+    },
+}
+
+fn specialize_row(row: &[MatPat], tag: u16, arity: usize) -> Option<Vec<MatPat>> {
+    match &row[0] {
+        MatPat::Ctor { tag: t, sub, .. } => {
+            if *t == tag {
+                let mut out = Vec::with_capacity(arity + row.len() - 1);
+                out.extend(sub.iter().cloned());
+                out.extend(row[1..].iter().cloned());
+                Some(out)
+            } else {
+                None
+            }
+        }
+        MatPat::Wild => {
+            let mut out = Vec::with_capacity(arity + row.len() - 1);
+            out.extend(std::iter::repeat_n(MatPat::Wild, arity));
+            out.extend(row[1..].iter().cloned());
+            Some(out)
+        }
+    }
+}
+
+fn specialize_matrix(rows: &[Vec<MatPat>], tag: u16, arity: usize) -> Vec<Vec<MatPat>> {
+    rows.iter()
+        .filter_map(|r| specialize_row(r, tag, arity))
+        .collect()
+}
+
+fn default_matrix(rows: &[Vec<MatPat>]) -> Vec<Vec<MatPat>> {
+    rows.iter()
+        .filter_map(|r| match &r[0] {
+            MatPat::Wild => Some(r[1..].to_vec()),
+            MatPat::Ctor { .. } => None,
+        })
+        .collect()
+}
+
+fn is_useful(rows: &[Vec<MatPat>], row: &[MatPat], col_tys: &[Ty], enums: &[EnumSchema]) -> bool {
+    if row.is_empty() {
+        return rows.is_empty();
+    }
+    match &row[0] {
+        MatPat::Ctor {
+            enum_id,
+            tag,
+            arity,
+            sub,
+        } => {
+            let spec = specialize_matrix(rows, *tag, *arity);
+            let mut next_row = Vec::with_capacity(*arity + row.len() - 1);
+            next_row.extend(sub.iter().cloned());
+            next_row.extend(row[1..].iter().cloned());
+
+            let schema = &enums[*enum_id as usize];
+            let v_schema = &schema.variants[*tag as usize];
+            let mut next_tys = Vec::with_capacity(*arity + col_tys.len() - 1);
+            next_tys.extend(v_schema.fields.iter().map(|f| f.ty.clone()));
+            next_tys.extend(col_tys[1..].iter().cloned());
+
+            is_useful(&spec, &next_row, &next_tys, enums)
+        }
+        MatPat::Wild => {
+            if let Ty::Enum(eid) = col_tys[0] {
+                let schema = &enums[eid as usize];
+                let mut seen_tags = vec![false; schema.variants.len()];
+                for r in rows {
+                    if let MatPat::Ctor { tag, .. } = r[0] {
+                        seen_tags[tag as usize] = true;
+                    }
+                }
+                if seen_tags.iter().all(|&b| b) {
+                    for v in &schema.variants {
+                        let arity = v.fields.len();
+                        let spec = specialize_matrix(rows, v.tag, arity);
+                        let mut next_row = Vec::with_capacity(arity + row.len() - 1);
+                        next_row.extend(std::iter::repeat_n(MatPat::Wild, arity));
+                        next_row.extend(row[1..].iter().cloned());
+
+                        let mut next_tys = Vec::with_capacity(arity + col_tys.len() - 1);
+                        next_tys.extend(v.fields.iter().map(|f| f.ty.clone()));
+                        next_tys.extend(col_tys[1..].iter().cloned());
+
+                        if is_useful(&spec, &next_row, &next_tys, enums) {
+                            return true;
+                        }
+                    }
+                    false
+                } else {
+                    let def = default_matrix(rows);
+                    is_useful(&def, &row[1..], &col_tys[1..], enums)
+                }
+            } else {
+                let def = default_matrix(rows);
+                is_useful(&def, &row[1..], &col_tys[1..], enums)
+            }
+        }
+    }
+}
+
+fn find_missing(rows: &[Vec<MatPat>], col_tys: &[Ty], enums: &[EnumSchema]) -> Option<Vec<MatPat>> {
+    if col_tys.is_empty() {
+        return if rows.is_empty() { Some(vec![]) } else { None };
+    }
+    if let Ty::Enum(eid) = col_tys[0] {
+        let schema = &enums[eid as usize];
+        let mut seen_tags = vec![false; schema.variants.len()];
+        for r in rows {
+            if let MatPat::Ctor { tag, .. } = r[0] {
+                seen_tags[tag as usize] = true;
+            }
+        }
+        if seen_tags.iter().all(|&b| b) {
+            for v in &schema.variants {
+                let arity = v.fields.len();
+                let spec = specialize_matrix(rows, v.tag, arity);
+                let mut next_tys = Vec::with_capacity(arity + col_tys.len() - 1);
+                next_tys.extend(v.fields.iter().map(|f| f.ty.clone()));
+                next_tys.extend(col_tys[1..].iter().cloned());
+                if let Some(mut res) = find_missing(&spec, &next_tys, enums) {
+                    let sub: Vec<MatPat> = res.drain(..arity).collect();
+                    let mut out = Vec::with_capacity(1 + res.len());
+                    out.push(MatPat::Ctor {
+                        enum_id: eid,
+                        tag: v.tag,
+                        arity,
+                        sub,
+                    });
+                    out.extend(res);
+                    return Some(out);
+                }
+            }
+            None
+        } else {
+            let def = default_matrix(rows);
+            let tail = find_missing(&def, &col_tys[1..], enums)?;
+            let missing_tag = seen_tags.iter().position(|&b| !b).unwrap_or(0) as u16;
+            let arity = schema.variants[missing_tag as usize].fields.len();
+            let mut out = Vec::with_capacity(1 + tail.len());
+            out.push(MatPat::Ctor {
+                enum_id: eid,
+                tag: missing_tag,
+                arity,
+                sub: vec![MatPat::Wild; arity],
+            });
+            out.extend(tail);
+            Some(out)
+        }
+    } else {
+        let def = default_matrix(rows);
+        let tail = find_missing(&def, &col_tys[1..], enums)?;
+        let mut out = Vec::with_capacity(1 + tail.len());
+        out.push(MatPat::Wild);
+        out.extend(tail);
+        Some(out)
+    }
+}
+
+fn format_mat_pat(pat: &MatPat, enums: &[EnumSchema]) -> String {
+    match pat {
+        MatPat::Wild => "_".to_string(),
+        MatPat::Ctor {
+            enum_id, tag, sub, ..
+        } => {
+            let schema = &enums[*enum_id as usize];
+            let v = &schema.variants[*tag as usize];
+            if sub.is_empty() {
+                format!("{}::{}", schema.name, v.name)
+            } else {
+                let args: Vec<String> = sub.iter().map(|s| format_mat_pat(s, enums)).collect();
+                format!("{}::{}({})", schema.name, v.name, args.join(", "))
+            }
+        }
+    }
+}
+
+fn collect_missing_witnesses(
+    rows: &[Vec<MatPat>],
+    scrut_ty: &Ty,
+    enums: &[EnumSchema],
+) -> Vec<String> {
+    let mut work_rows = rows.to_vec();
+    let mut out = Vec::new();
+    let tys = [scrut_ty.clone()];
+    for _ in 0..8 {
+        let Some(witness) = find_missing(&work_rows, &tys, enums) else {
+            break;
+        };
+        if let Some(p) = witness.into_iter().next() {
+            out.push(format_mat_pat(&p, enums));
+            work_rows.push(vec![p]);
+        } else {
+            break;
+        }
+    }
+    out
 }
