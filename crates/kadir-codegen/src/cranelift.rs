@@ -280,6 +280,7 @@ struct RuntimeFuncs {
     durum_alan_yaz: FuncId,
     yaz_durum: FuncId,
     yaz_parca_durum: FuncId,
+    kapama_yeni: FuncId,
 }
 
 impl RuntimeFuncs {
@@ -612,6 +613,11 @@ impl RuntimeFuncs {
             )?,
             yaz_durum: decl("kadir_yaz_durum", vec![ptr], None)?,
             yaz_parca_durum: decl("kadir_yaz_parca_durum", vec![ptr], None)?,
+            kapama_yeni: decl(
+                "kadir_kapama_yeni",
+                vec![ptr, types::I32, ptr, ptr],
+                Some(ptr),
+            )?,
         })
     }
 }
@@ -674,7 +680,9 @@ fn cl_ty(t: Ty, ptr: ClType) -> ClType {
         | Ty::Json
         | Ty::HttpResp
         | Ty::Record(_)
-        | Ty::Enum(_) => ptr,
+        | Ty::Enum(_)
+        | Ty::Func
+        | Ty::EnvPtr => ptr,
     }
 }
 
@@ -687,7 +695,9 @@ fn to_u64(b: &mut FunctionBuilder, v: Value, ty: Ty) -> Value {
         | Ty::Json
         | Ty::HttpResp
         | Ty::Record(_)
-        | Ty::Enum(_) => v,
+        | Ty::Enum(_)
+        | Ty::Func
+        | Ty::EnvPtr => v,
         Ty::F64 => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
         Ty::Bool => b.ins().uextend(types::I64, v),
     }
@@ -702,7 +712,9 @@ fn from_u64(b: &mut FunctionBuilder, v: Value, ty: Ty) -> Value {
         | Ty::Json
         | Ty::HttpResp
         | Ty::Record(_)
-        | Ty::Enum(_) => v,
+        | Ty::Enum(_)
+        | Ty::Func
+        | Ty::EnvPtr => v,
         Ty::F64 => b.ins().bitcast(types::F64, MemFlagsData::new(), v),
         Ty::Bool => b.ins().ireduce(types::I8, v),
     }
@@ -861,6 +873,7 @@ fn emit_func(
     let f_durum_alan_yaz = obj.declare_func_in_func(rt.durum_alan_yaz, b.func);
     let f_yaz_durum = obj.declare_func_in_func(rt.yaz_durum, b.func);
     let f_yaz_parca_durum = obj.declare_func_in_func(rt.yaz_parca_durum, b.func);
+    let f_kapama_yeni = obj.declare_func_in_func(rt.kapama_yeni, b.func);
     let f_users: Vec<cranelift_codegen::ir::FuncRef> = user_funcs
         .iter()
         .map(|(fid, _)| obj.declare_func_in_func(*fid, b.func))
@@ -877,6 +890,7 @@ fn emit_func(
 
     let blocks: Vec<ClBlock> = func.blocks.iter().map(|_| b.create_block()).collect();
     let mut regs: Vec<Option<Value>> = vec![None; func.regs.len()];
+    let mut entry_params: Vec<Value> = Vec::new();
 
     let trap_call = |b: &mut FunctionBuilder, kod: i32, line: u32, ok_blk: ClBlock| {
         let k = b.ins().iconst(types::I32, kod as i64);
@@ -892,11 +906,22 @@ fn emit_func(
             if !func.params.is_empty() {
                 b.append_block_params_for_function_params(blocks[0]);
                 let pvals: Vec<Value> = b.block_params(blocks[0]).to_vec();
-                for (i, pv) in pvals.into_iter().enumerate() {
-                    b.def_var(vars[i], pv);
+                entry_params = pvals.clone();
+                if func.params.first() == Some(&Ty::EnvPtr) {
+                    for (i, pv) in pvals.into_iter().skip(1).enumerate() {
+                        b.def_var(vars[i], pv);
+                    }
+                } else {
+                    for (i, pv) in pvals.into_iter().enumerate() {
+                        b.def_var(vars[i], pv);
+                    }
                 }
             }
-            for (li, t) in func.locals.iter().enumerate().skip(func.params.len()) {
+            let user_param_count = func
+                .params
+                .len()
+                .saturating_sub(usize::from(func.params.first() == Some(&Ty::EnvPtr)));
+            for (li, t) in func.locals.iter().enumerate().skip(user_param_count) {
                 if t.is_heap() {
                     let z = b.ins().iconst(ptr, 0);
                     b.def_var(vars[li], z);
@@ -988,7 +1013,9 @@ fn emit_func(
                         | Ty::Json
                         | Ty::HttpResp
                         | Ty::Record(_)
-                        | Ty::Enum(_) => {
+                        | Ty::Enum(_)
+                        | Ty::Func
+                        | Ty::EnvPtr => {
                             let call = b.ins().call(f_esit, &[va, vb]);
                             let eq = b.inst_results(call)[0];
                             if matches!(op, CmpKind::Ne) {
@@ -1138,6 +1165,9 @@ fn emit_func(
                         Ty::Enum(_) => {
                             b.ins().call(f_yaz_durum, &[val]);
                         }
+                        Ty::Func | Ty::EnvPtr => {
+                            return Err("iş değeri doğrudan yazdırılamaz".into());
+                        }
                     }
                 }
                 Inst::PrintPart { ty, src } => {
@@ -1176,6 +1206,9 @@ fn emit_func(
                         }
                         Ty::Enum(_) => {
                             b.ins().call(f_yaz_parca_durum, &[val]);
+                        }
+                        Ty::Func | Ty::EnvPtr => {
+                            return Err("iş değeri metin içinde doğrudan yazdırılamaz".into());
                         }
                     }
                 }
@@ -2260,6 +2293,99 @@ fn emit_func(
                     let raw = b.inst_results(call)[0];
                     regs[dst.0 as usize] = Some(from_u64(&mut b, raw, *field_ty));
                 }
+                Inst::ParamGet { dst, idx } => {
+                    let pv = *entry_params
+                        .get(*idx as usize)
+                        .ok_or("tanımsız giriş parametresi")?;
+                    regs[dst.0 as usize] = Some(pv);
+                }
+                Inst::ClosureNew {
+                    dst,
+                    func_idx,
+                    capture_kinds,
+                    captures,
+                } => {
+                    let fref = *f_users
+                        .get(*func_idx as usize)
+                        .ok_or("tanımsız kapama fonksiyonu")?;
+                    let fn_ptr_val = b.ins().func_addr(ptr, fref);
+                    let env_len_val = b.ins().iconst(types::I32, captures.len() as i64);
+                    let (kinds_ptr, vals_ptr) = if captures.is_empty() {
+                        (b.ins().iconst(ptr, 0), b.ins().iconst(ptr, 0))
+                    } else {
+                        let kinds_slot = b.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            capture_kinds.len() as u32,
+                            0,
+                        ));
+                        let kaddr = b.ins().stack_addr(ptr, kinds_slot, 0);
+                        for (idx, k) in capture_kinds.iter().enumerate() {
+                            let kv = b.ins().iconst(types::I8, *k as i64);
+                            b.ins().store(MemFlagsData::new(), kv, kaddr, idx as i32);
+                        }
+                        let vals_slot = b.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            (captures.len() * 8) as u32,
+                            3,
+                        ));
+                        let vaddr = b.ins().stack_addr(ptr, vals_slot, 0);
+                        for (idx, r) in captures.iter().enumerate() {
+                            let rv = regs[r.0 as usize].ok_or("tanımsız yazmaç")?;
+                            let u = to_u64(&mut b, rv, func.regs[r.0 as usize]);
+                            b.ins()
+                                .store(MemFlagsData::new(), u, vaddr, (idx * 8) as i32);
+                        }
+                        (kaddr, vaddr)
+                    };
+                    let call = b.ins().call(
+                        f_kapama_yeni,
+                        &[fn_ptr_val, env_len_val, kinds_ptr, vals_ptr],
+                    );
+                    regs[dst.0 as usize] = Some(b.inst_results(call)[0]);
+                }
+                Inst::ClosureEnvGet {
+                    dst,
+                    env,
+                    index,
+                    ty,
+                } => {
+                    let env_v = regs[env.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let vals_ptr = b.ins().load(ptr, MemFlagsData::new(), env_v, 32);
+                    let raw = b.ins().load(
+                        types::I64,
+                        MemFlagsData::new(),
+                        vals_ptr,
+                        (*index as i32) * 8,
+                    );
+                    regs[dst.0 as usize] = Some(from_u64(&mut b, raw, *ty));
+                }
+                Inst::CallIndirect {
+                    dst,
+                    callee,
+                    sig,
+                    args,
+                } => {
+                    let callee_v = regs[callee.0 as usize].ok_or("tanımsız yazmaç")?;
+                    let fn_ptr_v = b.ins().load(ptr, MemFlagsData::new(), callee_v, 8);
+                    let mut cl_sig = obj.make_signature();
+                    cl_sig.params.push(AbiParam::new(ptr));
+                    for pt in &sig.params {
+                        cl_sig.params.push(AbiParam::new(cl_ty(*pt, ptr)));
+                    }
+                    if let Some(rt) = sig.ret {
+                        cl_sig.returns.push(AbiParam::new(cl_ty(rt, ptr)));
+                    }
+                    let sig_ref = b.import_signature(cl_sig);
+                    let mut call_args = Vec::with_capacity(args.len() + 1);
+                    call_args.push(callee_v);
+                    for r in args {
+                        call_args.push(regs[r.0 as usize].ok_or("tanımsız yazmaç")?);
+                    }
+                    let call = b.ins().call_indirect(sig_ref, fn_ptr_v, &call_args);
+                    if let Some(d) = dst {
+                        regs[d.0 as usize] = Some(b.inst_results(call)[0]);
+                    }
+                }
             }
         }
         match &blk.term {
@@ -2313,7 +2439,9 @@ fn emit_func(
                     | Ty::Json
                     | Ty::HttpResp
                     | Ty::Record(_)
-                    | Ty::Enum(_),
+                    | Ty::Enum(_)
+                    | Ty::Func
+                    | Ty::EnvPtr,
                 ) => {
                     let z = b.ins().iconst(ptr, 0);
                     b.ins().return_(&[z]);
@@ -2341,6 +2469,7 @@ mod tests {
                 name: "ana".to_string(),
                 params: vec![],
                 ret: None,
+                closure_env: vec![],
                 locals: vec![],
                 regs: vec![Ty::Str],
                 blocks: vec![kadir_ir::Block {
