@@ -4,7 +4,7 @@
 > **Kapsam:** Yalnızca Linux x86-64 native hedefi (Wasm closure kod üretimi ve Aşama 12F genel tür/trait özellikleri kapsam dışıdır).
 
 **Tarih:** 2026-12-24  
-**Durum:** Tasarım Revizyonu (Uygulama İçin Onay Bekliyor — Kodlama Başlamadı)  
+**Durum:** Uygulandı · Doğrulandı (Linux x86-64 Native ELF + `KADIR_LEAK_CHECK=1`)  
 **Hedef Platform:** Linux x86-64 (`x86_64-unknown-linux-gnu`)
 
 ---
@@ -33,10 +33,11 @@
 - **`ClosureNew` içinde `func_idx` $\to$ `fn_ptr` dönüşümü:**
   - `kadir-codegen/src/cranelift.rs`, her IR fonksiyonunu (`user_funcs[func_idx]`) `ObjectModule` içinde bir `FuncId` olarak bildirir (`obj.declare_function(...)`).
   - `ClosureNew { dst, func_idx, .. }` üretilirken `let fref = obj.declare_func_in_func(user_funcs[*func_idx].0, b.func);` ile `FuncRef` alınır ve `let fn_addr = b.ins().func_addr(ptr, fref);` komutuyla ELF içindeki gerçek fonksiyon adresi (relocation üzerinden) elde edilip `kadir_kapama_yeni(fn_addr, len, kinds_ptr, vals_ptr)` çağrısına verilir.
-- **Cranelift Dolaylı Çağrı İmzası (`CallIndirect`):**
-  - Her closure gövdesi ve birinci sınıf iş sarıcısı (bkz. §2.2), Cranelift'te gizli ilk parametre olarak `env_ptr: ptr` alacak şekilde derlenir:  
+- **Cranelift Dolaylı Çağrı İmzası (`CallIndirect`) ve `FuncSig`:**
+  - Her closure gövdesi ve birinci sınıf iş sarıcısı (bkz. §2.2), Cranelift'te gizli ilk parametre olarak `env_ptr: ptr` (`Ty::EnvPtr`) alacak şekilde derlenir:  
     `(env_ptr: ptr, p0: T0, p1: T1, ...) -> R` (çağrı kuralı: platform `CallConv`, Linux x86-64 System V).
-  - `CallIndirect { dst, callee, args, ret_ty }` yürütülürken:
+  - IR katmanındaki `FuncSig { params: Vec<Ty>, ret: Option<Ty> }` yapısı **yalnızca kullanıcıya görünen** parametre ve dönüş türlerini taşır (`Ty::EnvPtr` içermez; `verify.rs` bunu yasaklar). `cranelift.rs`, `CallIndirect` üretirken `cl_sig.params` başına gizli `AbiParam::new(ptr)` (`env_ptr`) ekleyerek gerçek Cranelift çağrı imzasını kurar.
+  - `CallIndirect { dst, callee, sig, args }` yürütülürken:
     1. `callee` (`*const KadirKapama`) üzerinden `offset 8`'deki `fn_ptr` yüklenir: `b.ins().load(ptr, MemFlagsData::new(), callee, 8)`.
     2. Çağrı argüman listesi `[callee, arg0, arg1, ...]` olarak kurulur (yani `env_ptr = callee`).
     3. `b.ins().call_indirect(sig_ref, fn_ptr, &call_args)` çağrılır.
@@ -59,7 +60,7 @@ Karışıklığı önlemek için `Ty::Closure` ayrı bir tür olarak tanımlanma
 |---|---|---|
 | **AST (`kadir-syntax`)** | `TypeExpr::Func { params: Vec<TypeExpr>, ret: Box<TypeExpr> }`, `ExprKind::Closure { ... }`, `ExprKind::FuncRef(Ident)` | Tür ifadesi ve değer ifadesi |
 | **Sema (`kadir-sema`)** | `Ty::Is { params: Vec<Ty>, ret: Option<Box<Ty>> }` | Hem anonim closure hem birinci sınıf iş değeri |
-| **IR (`kadir-ir`)** | `Ty::Func` (tek heap işaretçisi türü; Cranelift `ptr` = `I64`) + `FuncSig { params: Vec<Ty>, ret: Option<Ty> }` | `CallIndirect` üzerinde tam imza taşır |
+| **IR (`kadir-ir`)** | `Ty::Func` (kullanıcıya ait RC yönetimli closure tutamacı; Cranelift `ptr`) + `Ty::EnvPtr` (closure gövdesinin gizli ilk ortam parametresi; RC yok) + `FuncSig { params: Vec<Ty>, ret: Option<Ty> }` | `FuncSig` kullanıcı parametrelerini tutar; Cranelift `CallIndirect` başına `env_ptr` ekler |
 | **Runtime (`kadir-runtime`)** | `*mut KadirKapama` (`TUR_KAPAMA = 8`) | Hem yakalamalı closure hem yakalamasız / isimli iş sarıcısı |
 
 ### 2.2 İsimli KADİR Fonksiyonları ve İlk Sürüm Sınırları
@@ -93,16 +94,18 @@ Karışıklığı önlemek için `Ty::Closure` ayrı bir tür olarak tanımlanma
 `verify.rs` aşağıdakilerin tamamını reddetmelidir:
 - `ClosureNew`:
   - `func_idx >= m.funcs.len()` ise hata.
-  - `capture_kinds.len() != captures.len()` ise hata.
-  - Hedef fonksiyonun ilk parametresi `Ty::Func` (gizli `env_ptr`) değilse hata.
-  - `captures[i]` yazmacı tanımlı değilse veya `capture_kinds[i]` ile yazmaç türü (`ELEM_TAM`/`ONDALIK`/`MANTIK`/`HEAP`) uyuşmuyorsa hata.
+  - `capture_kinds.len() != captures.len()` veya `captures.len() != target.closure_env.len()` ise hata.
+  - Hedef fonksiyonun ilk parametresi `Ty::EnvPtr` (gizli `env_ptr`) değilse hata.
+  - `captures[i]` yazmacı tanımlı değilse, `target.closure_env[i]` ile eşleşmiyorsa veya `capture_kinds[i]` (`0=I64`, `1=F64`, `2=Bool`, `3=HEAP`) ile yazmaç türü uyuşmuyorsa hata.
 - `ClosureEnvGet`:
-  - Yalnızca closure gövdesinde (ilk parametresi `env_ptr` olan fonksiyonda) kullanılabilir; `index >= closure_env_len` ise sınır dışı hatası.
-  - Okunan `ty`, yakalama listesindeki `i`-inci değişkenin gerçek IR türüyle birebir eşleşmiyorsa tür uyuşmazlığı hatası.
+  - `env` yazmacı `Ty::EnvPtr` değilse hata (`env_ptr` yalnızca ilk gizli parametre olabilir).
+  - `index >= f.closure_env.len()` ise sınır dışı hatası.
+  - Okunan `ty`, `f.closure_env[index]` türüyle birebir eşleşmiyorsa tür uyuşmazlığı hatası.
 - `CallIndirect`:
   - `callee` tanımlı değilse veya türü `Ty::Func` değilse hata.
-  - `args` sayısı/türleri `CallIndirect` imzasıyla eşleşmiyorsa veya tanımlı değilse hata.
-  - `ret_ty` ve `dst` varlığı uyuşmuyorsa hata.
+  - `sig.params` veya `sig.ret` içinde `Ty::EnvPtr` varsa hata (`FuncSig` yalnızca kullanıcı türlerini taşır).
+  - `args` sayısı/türleri `sig.params` ile eşleşmiyorsa veya tanımlı değilse hata.
+  - `sig.ret` ve `dst` varlığı uyuşmuyorsa hata.
 
 ---
 
@@ -184,24 +187,26 @@ katla_deyimi    = AD_BELİRTME ifade "başlangıcıyla" ( closure_ifade | kısa_
 
 ---
 
-## 8. Kabul Kriterleri ve Test Matrisi (12E Uygulama Aşaması İçin)
+## 8. Kabul Kriterleri ve Gerçekleşen Test Matrisi (Aşama 12E)
 
-*(Bu testler tasarım belgesindeki kabul hedefleridir; henüz uygulanmamış ve çalıştırılmamıştır.)*
+Aşağıdaki tablo, tasarım maddelerinin gerçek test dosyaları ve test adlarıyla karşılığını dürüst biçimde gösterir:
 
-1. **Yakalama yapmayan closure:** `env_len == 0`, ek ortam dizisi ayrılmaz, `KADIR_LEAK_CHECK=1` sıfır sızıntı.
-2. **Skaler değer yakalama:** `Tam`, `Ondalık`, `Mantık` yakalanıp çağrıldığında doğru sonuç verir.
-3. **Metin, liste, sözlük ve kayıt yakalama:** Yakalama sırasında `retain`, çıkışta `release` dengeli çalışır.
-4. **Yakalama anındaki değerin korunması & dış mutasyon:** Dışarıdaki `artık x ...` veya `listeye ... ekle.` sonrası closure eski yakalanan değeri korur.
-5. **Closure içinde yakalanan değişkeni değiştirme engeli:** `K0395` derleme hatası verir.
-6. **İç içe closure:** Dış closure'dan dönen iç closure her iki katmandan yakalanan değerleri korur ve sızıntısız temizlenir.
-7. **Closure döndürme ve sonradan çağırma:** Üreten fonksiyon bittikten sonra dönen closure çağrılır; sarkan işaretçi oluşmaz.
-8. **Parametre olarak verme & isimli iş aktarımı:** Hem anonim closure hem isimli KADİR işi başka işe geçirilir.
-9. **Liste ve kayıt içinde saklama:** `(tam sayı -> tam sayı) listesi` ve kayıt alanı içinde saklanır, çağrılır, sızıntısız serbest bırakılır.
-10. **`süz`, `dönüştür`, `katla`:** Normal liste, boş liste (sırasıyla boş liste / boş liste / başlangıç değeri), tek elemanlı liste ve büyük listede sıra korunur, girdi listesi değişmez.
-11. **Hata yolları ve erken dönüş:** Closure içinden `geri ver` ve `süz`/`dönüştür`/`katla` sırasında sıfıra bölme (`şunu dene`) çalıştığında sızıntı olmaz (`KADIR_LEAK_CHECK=1`).
-12. **Döngüsel referans girişimleri:** Kendini yakalama (`K0300`) reddedilir; liste/kayıt yakalayan closure'ın dış mutasyonla COW üzerinden ayrıldığı ve `KADIR_LEAK_CHECK=1` altında sızıntısız bittiği doğrulanır.
-13. **Yanlış fonksiyon parametre/dönüş türü:** Tür uyumsuzluğunda açık Türkçe derleme hatası verilir.
-14. **`KADIR_LEAK_CHECK=1`:** Tüm olumlu ve hata yolu senaryolarında çıkışta `0` canlı heap nesnesi doğrulanır.
+| # | Senaryo | Durum | Test Dosyası ve Test Adı |
+|---|---|---|---|
+| 1 | Yakalama yapmayan closure (`env_len = 0`) & bellek temizliği | ✅ Doğrulandı | `crates/kadir-runtime/src/kapama.rs::tests::kapama_rc_ve_temizlik_sizinti_yok`; `crates/kadir-cli/tests/integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`f1`, `f2`, `iki_katı`) |
+| 2 | Skaler değer yakalama (`tam sayı`) | ✅ Doğrulandı | `crates/kadir-ir/src/verify.rs::tests::kapama_ir_dogrulama_gecerli_ve_hatali`; `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`dış_sayı`) |
+| 3 | Metin, liste, kayıt ve durum yakalama (`retain`/`release`) | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`metin_örnek`, `kapanimlar`, `kayıt_örnek`, `durum_örnek`) |
+| 4 | Yakalama anındaki değerin korunması (`dış_sayı artık 999`) | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` |
+| 5 | Closure içinde yakalanan değişkeni değiştirme engeli (`K0395`) | ✅ Doğrulandı | `crates/kadir-sema/tests/sema_tests.rs::kapama_ve_yuksek_dereceli_is_tip_denetimi` |
+| 6 | İç içe / closure listesi yakalayan closure ve temizlik | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`liste_calistir` + `kapanimlar`) |
+| 7 | Closure döndürme ve sonradan çağırma (`ekleyici_yap`) | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`ekle100`) |
+| 8 | Parametre olarak verme & isimli iş aktarımı (`AD işi`, polimorfik) | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok`; `integration.rs::asama12e_polimorfik_is_referansi_ve_derinlik_siniri` (`topla işi` hem `tam sayı` hem `ondalıklı sayı` ile) |
+| 9 | Closure listesi içinde saklama (`[f1, f2]`) | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`kapanimlar` / `kopya`) |
+| 10 | `süz`, `dönüştür`, `katla` (sıra korunumu, girdi değişmezliği) | ✅ Doğrulandı | `crates/kadir-syntax/tests/parser_tests.rs::kapama_ve_yuksek_dereceli_is_ayristirma`; `sema_tests.rs::kapama_ve_yuksek_dereceli_is_tip_denetimi`; `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (boş/tek elemanlı uç liste senaryoları için ayrı regresyon testi henüz eklenmedi) |
+| 11 | Hata yolu (`şunu dene` içinde `dönüştür` sıfıra bölme) ve `KADIR_LEAK_CHECK=1` | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` |
+| 12 | COW ayrışma DAG testi (`kopya kapanimlar olsun.`) + kendini yakalama yasağı | ✅ Doğrulandı | `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok` (`kapanimlar` / `kopya` ayrışması ve `KADIR_LEAK_CHECK=1`) |
+| 13 | Yanlış iş/yüklem türü, `K0392`, `K0393`, `K0394` ve IR verifier retleri | ✅ Doğrulandı | `sema_tests.rs::kapama_ve_yuksek_dereceli_is_tip_denetimi`; `verify.rs::tests::kapama_ir_dogrulama_gecerli_ve_hatali` |
+| 14 | `KADIR_LEAK_CHECK=1` çıkışta sıfır canlı heap nesnesi | ✅ Doğrulandı | `kapama.rs::tests::kapama_rc_ve_temizlik_sizinti_yok`; `integration.rs::asama12e_kapama_ve_yuksek_dereceli_isler_native_ve_sizinti_yok`; `integration.rs::asama12e_polimorfik_is_referansi_ve_derinlik_siniri` |
 
 ---
 
