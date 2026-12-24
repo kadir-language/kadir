@@ -361,3 +361,129 @@ kimlik işini s4 ile yap, sonucu s6 olarak aklında tut.
     let bos = kadir_syntax::parse("durum Boş:\ntamamdır.");
     assert!(!bos.diagnostics.is_empty());
 }
+
+#[test]
+fn asama12c_esle_ve_eksiksiz_durum_denetimi() {
+    // Olumlu: eksiksiz, joker, iç içe, adlandırılmış alan, ayrı kol kapsamı
+    let ok_src = r#"
+durum Renk:
+    Kırmızı
+    Yeşil
+    Rgb(r: tam sayı, g: tam sayı, b: tam sayı)
+tamamdır.
+
+durum Şekil:
+    Nokta
+    Daire(yarıçap: ondalıklı sayı)
+    Dikdörtgen(genişlik: ondalıklı sayı, yükseklik: ondalıklı sayı)
+    Renkli(renk: Renk, etiket: metin)
+tamamdır.
+
+s1 Şekil::Daire(yarıçap: 2.5) olsun.
+s1 eşle:
+    Şekil::Nokta =>
+        "nokta" de.
+    Şekil::Daire(yarıçap) =>
+        yarıçap de.
+    Şekil::Dikdörtgen(genişlik: g, yükseklik: y) =>
+        g * y de.
+    Şekil::Renkli(Renk::Kırmızı, etiket) =>
+        etiket de.
+    Şekil::Renkli(Renk::Yeşil, etiket) =>
+        etiket de.
+    Şekil::Renkli(Renk::Rgb(k, y, m), _) =>
+        k + y + m de.
+tamamdır.
+
+r1 Renk::Kırmızı olsun.
+r1 eşle:
+    Renk::Kırmızı =>
+        x 10 olsun.
+        x de.
+    _ =>
+        x 20 olsun.
+        x de.
+tamamdır.
+"#;
+    let sm = SourceMap::new("<test>", ok_src.to_string());
+    let parsed = kadir_syntax::parse(&sm.text);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let checked = kadir_sema::check(&parsed.program, &sm);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+
+    // Olumsuz: eksik varyant (Mavi adı mesajda görünmeli)
+    let eksik_sm = SourceMap::new(
+        "<test>",
+        "durum Renk:\n    Kırmızı\n    Yeşil\n    Mavi\ntamamdır.\nr Renk::Kırmızı olsun.\nr eşle:\n    Renk::Kırmızı => \"k\" de.\n    Renk::Yeşil => \"y\" de.\ntamamdır.".to_string(),
+    );
+    let eksik_p = kadir_syntax::parse(&eksik_sm.text);
+    let eksik_c = kadir_sema::check(&eksik_p.program, &eksik_sm);
+    assert!(
+        eksik_c
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "K0387" && d.message.contains("Renk::Mavi")),
+        "{:?}",
+        eksik_c.diagnostics
+    );
+
+    // Olumsuz: iç içe enumda eksik durum
+    sema_err(
+        "durum Renk:\n    Kırmızı\n    Mavi\ntamamdır.\ndurum Kutu:\n    Dolu(renk: Renk)\ntamamdır.\nk Kutu::Dolu(Renk::Kırmızı) olsun.\nk eşle:\n    Kutu::Dolu(Renk::Kırmızı) => \"k\" de.\ntamamdır.",
+        "K0387",
+    );
+
+    // Olumsuz: yinelenen / ulaşılamayan kol
+    sema_err(
+        "durum Renk:\n    Kırmızı\n    Mavi\ntamamdır.\nr Renk::Kırmızı olsun.\nr eşle:\n    Renk::Kırmızı => \"1\" de.\n    Renk::Kırmızı => \"2\" de.\n    Renk::Mavi => \"3\" de.\ntamamdır.",
+        "K0386",
+    );
+
+    // Olumsuz: _ sonrası kol
+    sema_err(
+        "durum Renk:\n    Kırmızı\n    Mavi\ntamamdır.\nr Renk::Kırmızı olsun.\nr eşle:\n    _ => \"hepsi\" de.\n    Renk::Mavi => \"mavi\" de.\ntamamdır.",
+        "K0386",
+    );
+
+    // Olumsuz: yanlış enum türü
+    sema_err(
+        "durum A:\n    X\ntamamdır.\ndurum B:\n    Y\ntamamdır.\na A::X olsun.\na eşle:\n    B::Y => \"y\" de.\n    _ => \"z\" de.\ntamamdır.",
+        "K0382",
+    );
+
+    // Olumsuz: yanlış alan sayısı
+    sema_err(
+        "durum A:\n    X(a: tam sayı, b: tam sayı)\ntamamdır.\na A::X(1, 2) olsun.\na eşle:\n    A::X(p) => p de.\ntamamdır.",
+        "K0383",
+    );
+
+    // Olumsuz: tanımsız adlandırılmış alan
+    sema_err(
+        "durum A:\n    X(a: tam sayı)\ntamamdır.\na A::X(1) olsun.\na eşle:\n    A::X(yok_alan: p) => p de.\ntamamdır.",
+        "K0357",
+    );
+
+    // Olumsuz: aynı desende yinelenen bağlama adı
+    sema_err(
+        "durum A:\n    X(a: tam sayı, b: tam sayı)\ntamamdır.\na A::X(1, 2) olsun.\na eşle:\n    A::X(p, p) => p de.\ntamamdır.",
+        "K0385",
+    );
+
+    // Olumsuz: enum olmayan ifadede eşle
+    sema_err(
+        "x 5 olsun.\nx eşle:\n    _ => \"beş\" de.\ntamamdır.",
+        "K0380",
+    );
+
+    // Olumsuz: kol değişkenine kol dışından erişim
+    sema_err(
+        "durum A:\n    X(a: tam sayı)\ntamamdır.\na A::X(5) olsun.\na eşle:\n    A::X(deger) => deger de.\ntamamdır.\ndeger de.",
+        "K0301",
+    );
+
+    // Olumsuz: dış değişkeni gölgeleme yasağı
+    sema_err(
+        "deger 1 olsun.\ndurum A:\n    X(a: tam sayı)\ntamamdır.\na A::X(5) olsun.\na eşle:\n    A::X(deger) => deger de.\ntamamdır.",
+        "K0304",
+    );
+}
