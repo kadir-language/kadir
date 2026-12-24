@@ -3686,7 +3686,7 @@ impl<'a> Parser<'a> {
             },
             _ => return None,
         };
-        let variant = parse_ident(&slice[idx + 1]).ok()?;
+        let variant = parse_variant_ident(&slice[idx + 1]).ok()?;
         Some((var, module, enum_type, variant))
     }
 
@@ -4293,6 +4293,57 @@ fn mk(kind: ExprKind, span: Span) -> Expr {
 impl<'a> ExprParser<'a> {
     fn peek(&self) -> Option<&'a Token> {
         self.t.get(self.i)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn try_parse_enum_init_head(
+        &self,
+        start: usize,
+    ) -> Option<(Option<Ident>, Ident, Vec<TypeExpr>, Ident, usize)> {
+        let first_id = parse_ident(self.t.get(start)?).ok()?;
+        let mut idx = start + 1;
+        let (module, enum_type) =
+            if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::ColonColon))
+                && matches!(
+                    self.t.get(idx + 2).map(|x| &x.kind),
+                    Some(TokKind::ColonColon | TokKind::LBracket)
+                )
+            {
+                let second_id = parse_ident(self.t.get(idx + 1)?).ok()?;
+                idx += 2;
+                (Some(first_id), second_id)
+            } else {
+                (None, first_id)
+            };
+        let type_args = if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::LBracket)) {
+            let mut depth = 0i32;
+            let mut close_idx = None;
+            for (k, tok) in self.t.iter().enumerate().skip(idx) {
+                match tok.kind {
+                    TokKind::LBracket => depth += 1,
+                    TokKind::RBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close_idx = Some(k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let end_b = close_idx?;
+            let sp = self.t[idx].span.to(self.t[end_b].span);
+            let targs = parse_type_arg_list(&self.t[idx + 1..end_b], sp).ok()?;
+            idx = end_b + 1;
+            targs
+        } else {
+            Vec::new()
+        };
+        if !matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::ColonColon)) {
+            return None;
+        }
+        let variant = parse_variant_ident(self.t.get(idx + 1)?).ok()?;
+        Some((module, enum_type, type_args, variant, idx + 2))
     }
 
     fn expect_end(&self, what: &str) -> PResult<()> {
@@ -4914,7 +4965,12 @@ impl<'a> ExprParser<'a> {
                 TokKind::RParen | TokKind::RBracket => depth -= 1,
                 TokKind::Word(w) if depth == 0 => {
                     let k = morph::ident_key(w);
-                    if k == "var" {
+                    if k == "var"
+                        && !matches!(
+                            self.t.get(j - 1).map(|x| &x.kind),
+                            Some(TokKind::ColonColon)
+                        )
+                    {
                         return Some(j);
                     }
                     if k == "ve" || k == "veya" {
@@ -5137,34 +5193,11 @@ impl<'a> ExprParser<'a> {
             TokKind::Word(w) => {
                 if matches!(
                     self.t.get(self.i + 1).map(|x| &x.kind),
-                    Some(TokKind::ColonColon)
-                ) {
-                    let first_id = parse_ident(t)?;
-                    let mut idx = self.i + 2;
-                    let second_tok = self.t.get(idx).ok_or_else(|| {
-                        perr(
-                            "K0284",
-                            t.span,
-                            "`::` sonrasında durum veya tür adı yazmalısın.",
-                        )
-                    })?;
-                    let second_id = parse_ident(second_tok)?;
-                    idx += 1;
-                    let (module, enum_type, variant) =
-                        if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::ColonColon)) {
-                            let third_tok = self.t.get(idx + 1).ok_or_else(|| {
-                                perr(
-                                    "K0284",
-                                    second_id.span,
-                                    "`::` sonrasında durum adı yazmalısın.",
-                                )
-                            })?;
-                            let third_id = parse_ident(third_tok)?;
-                            idx += 2;
-                            (Some(first_id), second_id, third_id)
-                        } else {
-                            (None, first_id, second_id)
-                        };
+                    Some(TokKind::ColonColon | TokKind::LBracket)
+                ) && let Some((module, enum_type, type_args, variant, after_var_idx)) =
+                    self.try_parse_enum_init_head(self.i)
+                {
+                    let mut idx = after_var_idx;
                     let mut end_sp = variant.span;
                     let mut args = Vec::new();
                     if matches!(self.t.get(idx).map(|x| &x.kind), Some(TokKind::LParen)) {
@@ -5218,6 +5251,7 @@ impl<'a> ExprParser<'a> {
                         ExprKind::EnumInit {
                             module,
                             enum_type,
+                            type_args,
                             variant,
                             args,
                         },
@@ -5511,24 +5545,18 @@ fn parse_pattern(slice: &[Token], span: Span) -> PResult<Pattern> {
         });
     }
 
-    // `[MODÜL::]DURUM::VARYANT[(args)]`
-    let (module, enum_type, variant, rest) = if slice.len() >= 5
+    // `[MODÜL::]DURUM[[T, ...]]::VARYANT[(args)]`
+    let (module, enum_type, mut pos) = if slice.len() >= 5
         && matches!(slice[1].kind, TokKind::ColonColon)
-        && matches!(slice[3].kind, TokKind::ColonColon)
+        && matches!(slice[3].kind, TokKind::ColonColon | TokKind::LBracket)
     {
         (
             Some(parse_ident(&slice[0])?),
             parse_ident(&slice[2])?,
-            parse_ident(&slice[4])?,
-            &slice[5..],
+            3usize,
         )
-    } else if slice.len() >= 3 && matches!(slice[1].kind, TokKind::ColonColon) {
-        (
-            None,
-            parse_ident(&slice[0])?,
-            parse_ident(&slice[2])?,
-            &slice[3..],
-        )
+    } else if slice.len() >= 3 && matches!(slice[1].kind, TokKind::ColonColon | TokKind::LBracket) {
+        (None, parse_ident(&slice[0])?, 1usize)
     } else {
         return Err(perr(
             "K0299",
@@ -5536,6 +5564,42 @@ fn parse_pattern(slice: &[Token], span: Span) -> PResult<Pattern> {
             "Geçersiz desen sözdizimi. Örnek: `Şekil::Daire(r)`, `Şekil::Nokta` veya `_`.",
         ));
     };
+
+    let type_args = if pos < slice.len() && matches!(slice[pos].kind, TokKind::LBracket) {
+        let mut depth = 0i32;
+        let mut close_idx = None;
+        for (k, tok) in slice.iter().enumerate().skip(pos) {
+            match tok.kind {
+                TokKind::LBracket => depth += 1,
+                TokKind::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end_b) = close_idx else {
+            return Err(perr("K0299", slice[pos].span, "Desende `]` kapatılmamış."));
+        };
+        let targs = parse_type_arg_list(&slice[pos + 1..end_b], span)?;
+        pos = end_b + 1;
+        targs
+    } else {
+        Vec::new()
+    };
+
+    if pos + 1 >= slice.len() || !matches!(slice[pos].kind, TokKind::ColonColon) {
+        return Err(perr(
+            "K0299",
+            span,
+            "Geçersiz desen sözdizimi. Örnek: `Şekil::Daire(r)`, `Şekil::Nokta` veya `_`.",
+        ));
+    }
+    let variant = parse_variant_ident(&slice[pos + 1])?;
+    let rest = &slice[pos + 2..];
 
     let args = if rest.is_empty() {
         Vec::new()
@@ -5563,6 +5627,7 @@ fn parse_pattern(slice: &[Token], span: Span) -> PResult<Pattern> {
         kind: PatternKind::EnumVariant {
             module,
             enum_type,
+            type_args,
             variant,
             args,
         },
@@ -5617,6 +5682,20 @@ fn parse_pattern_args(inner: &[Token]) -> PResult<Vec<MatchFieldPat>> {
         }
     }
     Ok(out)
+}
+
+fn parse_variant_ident(t: &Token) -> PResult<Ident> {
+    if let TokKind::Word(w) = &t.kind {
+        let key = morph::ident_key(w);
+        if key == "yok" || key == "var" {
+            return Ok(Ident {
+                text: morph::normalize(w),
+                key,
+                span: t.span,
+            });
+        }
+    }
+    parse_ident(t)
 }
 
 fn parse_ident(t: &Token) -> PResult<Ident> {
@@ -5784,6 +5863,38 @@ fn is_field_chain_stop(tok: &Token) -> bool {
     }
 }
 
+fn parse_type_arg_list(inner: &[Token], span: Span) -> PResult<Vec<TypeExpr>> {
+    if inner.is_empty() {
+        return Err(perr("K0297", span, "Tür argümanı listesi boş olamaz."));
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    for i in 0..=inner.len() {
+        let at_comma = i < inner.len() && depth == 0 && matches!(inner[i].kind, TokKind::Comma);
+        if i == inner.len() || at_comma {
+            let slice = &inner[start..i];
+            if slice.is_empty() {
+                return Err(perr(
+                    "K0297",
+                    span,
+                    "Tür argümanları arasında boş öğe olamaz.",
+                ));
+            }
+            let sp = slice[0].span.to(slice[slice.len() - 1].span);
+            out.push(parse_type_expr(slice, sp)?);
+            start = i + 1;
+        } else {
+            match inner[i].kind {
+                TokKind::LBracket | TokKind::LParen => depth += 1,
+                TokKind::RBracket | TokKind::RParen => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn parse_type_expr(toks: &[Token], span: Span) -> PResult<TypeExpr> {
     if toks.is_empty() {
         return Err(perr("K0297", span, "Alan türü belirtilmedi."));
@@ -5818,6 +5929,18 @@ fn parse_type_expr(toks: &[Token], span: Span) -> PResult<TypeExpr> {
         let k = parse_type_expr(&toks[..arrow_pos], span)?;
         let v = parse_type_expr(&toks[arrow_pos + 1..toks.len() - 1], span)?;
         return Ok(TypeExpr::Sozluk(Box::new(k), Box::new(v)));
+    }
+    if toks.len() >= 4
+        && matches!(toks[1].kind, TokKind::LBracket)
+        && matches!(toks[toks.len() - 1].kind, TokKind::RBracket)
+    {
+        let name = parse_ident(&toks[0])?;
+        let args = parse_type_arg_list(&toks[2..toks.len() - 1], span)?;
+        return Ok(TypeExpr::Applied {
+            module: None,
+            name,
+            args,
+        });
     }
     if toks.len() == 3 && is_kw(&toks[1], "kütüphanesindeki") {
         return Ok(TypeExpr::Kayit {
