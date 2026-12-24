@@ -61,7 +61,17 @@ Her aşama: **derle + birim + entegrasyon + native örnek + negatif test + rapor
 - **9F (Uygulandı · Test edildi · Linux x86-64 Native doğrulandı):** `"ornek-matematik" kütüphanesini mat olarak kullan.`, `"ornek-matematik/vektor" kütüphanesini vektor olarak kullan.` sözdizimi, tek geçişli TOCTOU-güvenli önbellek doğrulama + okuma (`agac_sha256_ve_kaynaklari_hesapla`, `onbellek_dogrula_ve_oku`), çevrimdışı `Ed25519` imzalı indeks çapraz doğrulaması, kapsam yalıtımı, doğrudan bağımlılık zorunluluğu ve ağa çıkmadan native ELF üretimi (`paket_yukleyici.rs`, `kadir-sema`, `asama9f_tests.rs`).
 - **9G (Uygulandı · Test edildi · Yerel HTTPS + Native ELF doğrulandı):** `kadir paket ekle/kur/kaldır/güncelle/listele/bilgi/denetle/temizle` CLI iş akışları, manifest-kilit işlem günlüğü ve çökme kurtarma (`islem.rs`, `paket_cli.rs`, `asama9g_tests.rs`).
 - **Aşama 9 Kapsam Dışı (Sonraki aşamalar / 0.1.0+):** Paket yayımlama altyapısı, çoklu özel depo, Git bağımlılıkları, doğrudan URL bağımlılıkları, native C/Rust FFI paketleri, kurulum betikleri, dinamik kütüphane yükleme, tam çalışma zamanı sandbox'ı ve aynı paketin farklı ana sürümlerinin yan yana yüklenmesi.
-## Aşama 10 — Genel Stabilizasyon, Güvenlik Denetimi ve 0.1.0 Sürüm Hazırlığı (⏳ Devam ediyor)
+## Aşama 10 — Genel Stabilizasyon, Güvenlik Denetimi ve 0.1.0 Sürüm Hazırlığı ✅ TAMAMLANDI (`0.1.0`)
+- Linux x86-64 için `v0.1.0` yayımlandı; `cargo audit` (0 açık), glibc tcache bellek düzeltmesi, SQLx `AssertSqlSafe` incelemesi ve `KADIR_LEAK_CHECK=1` doğrulamaları tamamlandı.
+
+## Aşama 11–20 — Olgunlaşma ve Modern Dil Özellikleri
+- **Aşama 11 ✅ TAMAMLANDI:** Dil olgunluğu ve eksik özelliklerin kapsamlı analizi ([STAGE11-MATURITY-ANALYSIS.md](STAGE11-MATURITY-ANALYSIS.md)).
+- **Aşama 12 (Alt Aşamalar):** ([STAGE12-DESIGN.md](STAGE12-DESIGN.md))
+  - **12A ✅ TAMAMLANDI:** `sabit` / `değişken` bağlama ayrımı ve COW alias koruması.
+  - **12B ✅ TAMAMLANDI:** `durum` (Enum / ADT) tanımı, oluşturma, eşitlik ve `KadirDurum` RC+COW runtime.
+  - **12C ✅ TAMAMLANDI:** `eşle` desen eşleme, Maranget eksiksiz durum (`exhaustiveness`) ve ulaşılamayan kol denetimi, karar ağacı IR indirgemesi.
+  - **12D–12F ⏳ Sıradaki:** `Seçenek[T]` & `Sonuç[T, H]` (12D), Closure (12E), Generic & Özellik (12F).
+- **Aşama 13–20 ⏳ Planlandı:** Standart kütüphane genişletmesi (13), LSP & VS Code (14), `kadir test` & biçimlendirici (15), eşzamanlılık (16), IR optimizasyonu & kıyas (17), paket yayınlama & yerel yol (18), gerçek proje testleri (19), diğer platformlar & Wasm genişletmesi (20).
 
 ## Risk kaydı (en yüksekten)
 | Risk | Etki | Önlem |
