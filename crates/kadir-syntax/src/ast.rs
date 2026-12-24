@@ -123,6 +123,7 @@ pub enum ExprKind {
     EnumInit {
         module: Option<Ident>,
         enum_type: Ident,
+        type_args: Vec<TypeExpr>,
         variant: Ident,
         args: Vec<EnumArgInit>,
     },
@@ -150,7 +151,15 @@ pub enum TypeExpr {
     Mantik,
     Liste(Box<TypeExpr>),
     Sozluk(Box<TypeExpr>, Box<TypeExpr>),
-    Kayit { module: Option<Ident>, name: Ident },
+    Kayit {
+        module: Option<Ident>,
+        name: Ident,
+    },
+    Applied {
+        module: Option<Ident>,
+        name: Ident,
+        args: Vec<TypeExpr>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +213,7 @@ pub enum PatternKind {
     EnumVariant {
         module: Option<Ident>,
         enum_type: Ident,
+        type_args: Vec<TypeExpr>,
         variant: Ident,
         args: Vec<MatchFieldPat>,
     },
