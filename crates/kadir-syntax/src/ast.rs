@@ -120,6 +120,13 @@ pub enum ExprKind {
         chain: Vec<WordRef>,
     },
     /// `[MODÜL::]DURUM::VARYANT[(arg1, ...)]`
+    /// `AD işi` (birinci sınıf iş değeri)
+    FuncRef(Ident),
+    /// `bir iş olarak PARAM_LİSTESİ alıp ...`
+    Closure {
+        params: Vec<ClosureParam>,
+        body: ClosureBody,
+    },
     EnumInit {
         module: Option<Ident>,
         enum_type: Ident,
@@ -127,6 +134,19 @@ pub enum ExprKind {
         variant: Ident,
         args: Vec<EnumArgInit>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosureParam {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClosureBody {
+    Single(Box<Expr>),
+    Block(Vec<Stmt>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,6 +179,10 @@ pub enum TypeExpr {
         module: Option<Ident>,
         name: Ident,
         args: Vec<TypeExpr>,
+    },
+    Func {
+        params: Vec<TypeExpr>,
+        ret: Option<Box<TypeExpr>>,
     },
 }
 
@@ -276,6 +300,22 @@ pub enum StmtKind {
     Match {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
+    },
+    ListFilter {
+        target: WordRef,
+        pred: Expr,
+        result_var: Ident,
+    },
+    ListMap {
+        target: WordRef,
+        mapper: Expr,
+        result_var: Ident,
+    },
+    ListFold {
+        target: WordRef,
+        init: Expr,
+        folder: Expr,
+        result_var: Ident,
     },
     /// `İFADE kere şunu yap: … tamamdır.`
     RepeatCount {
