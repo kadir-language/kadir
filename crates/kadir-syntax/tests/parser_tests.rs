@@ -278,3 +278,35 @@ fn secenek_ve_sonuc_ayristirma() {
         tamamdır.
     "#);
 }
+
+#[test]
+fn kapama_ve_yuksek_dereceli_is_ayristirma() {
+    ok(r#"
+        iki_katı bir iş olarak x sayısını alıp x * 2 sonucunu veren iş olsun.
+        kısa (x alıp x + 1) olsun.
+        ikili bir iş olarak a ve b sayısını alıp:
+            toplam a + b olsun.
+            toplam sonucunu geri ver.
+        tamamdır.
+
+        topla diye bir iş oluştur: a ve b sayıları al. a + b sonucunu geri ver. tamamdır.
+        İşleyici diye bir tür tanımla:
+            f (tam sayı, tam sayı -> tam sayı) türünde olsun.
+        tamamdır.
+        uygula diye bir iş oluştur: f, a ve b değerleri al.
+            f işini a ve b ile yap, sonucu s olarak aklında tut.
+            s sonucunu geri ver.
+        tamamdır.
+        yazıcı bir iş olarak x sayısını alıp:
+            x de.
+        tamamdır.
+
+        sayılar [1, 2, 3, 4] olsun.
+        sayılar'ı (x alıp x 2'den büyük) ile süz, sonucu büyükler olarak aklında tut.
+        sayılar'ı (x alıp x * 10) ile dönüştür, sonucu onluklar olarak aklında tut.
+        sayılar'ı 0 başlangıcıyla topla işi ile katla, sonucu toplam olarak aklında tut.
+    "#);
+
+    err_code("f (x alıp) olsun.", "K0237");
+    err_code("f bir iş olarak x sayısını alıp tamamdır.", "K0205");
+}
