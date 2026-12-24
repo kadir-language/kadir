@@ -73,3 +73,26 @@ tamamdır.
 ```
 
 `Seçenek[T]` (`Var`, `Yok`) ve `Sonuç[T, H]` (`Başarılı`, `Başarısız`) yerleşik parametrik `durum` türleri olarak somutlaştırılır ve `eşle` ile eksiksiz denetlenir.
+
+## Kullanıcı Tanımlı Genel Türler (Aşama 12F-A)
+
+```kadir title="genel_turler.ak"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+durum BağlıListe[T]:
+    ListeBos
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+k1 diye bir Kutu oluştur:
+    değer 42 olsun.
+    etiket "sayı" olsun.
+tamamdır.
+
+bl BağlıListe[tam sayı]::Dugum(10, BağlıListe[tam sayı]::ListeBos) olsun.
+```
+
+Parametrik kayıtlar (`tür[T]`) ve durumlar (`durum[T]`), çok parametreli türler (`Çift[A, B]`), iç içe `Applied` alanlar, alanlardan tür çıkarımı ve sonlu özyinelemeli ADT'ler (`BağlıListe[T]`) mevcut RC+COW ABI'sini değiştirmeden somutlaştırılır.
