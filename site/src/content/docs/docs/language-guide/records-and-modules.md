@@ -73,3 +73,26 @@ tamamdır.
 ```
 
 `Seçenek[T]` (`Var`, `Yok`) and `Sonuç[T, H]` (`Başarılı`, `Başarısız`) are monomorphized into concrete `durum` types and checked exhaustively by `eşle`.
+
+## User-Defined Generic Types (Stage 12F-A)
+
+```kadir title="genel_turler.ak"
+Kutu[T] diye bir tür tanımla:
+    değer T türünde olsun.
+    etiket metin türünde olsun.
+tamamdır.
+
+durum BağlıListe[T]:
+    ListeBos
+    Dugum(deger: T, sonraki: BağlıListe[T])
+tamamdır.
+
+k1 diye bir Kutu oluştur:
+    değer 42 olsun.
+    etiket "sayı" olsun.
+tamamdır.
+
+bl BağlıListe[tam sayı]::Dugum(10, BağlıListe[tam sayı]::ListeBos) olsun.
+```
+
+Parametric records (`tür[T]`) and enums (`durum[T]`), multi-parameter types (`Çift[A, B]`), nested `Applied` fields, field-based type inference, and finite recursive ADTs (`BağlıListe[T]`) are monomorphized into concrete RC+COW types with zero runtime ABI changes.
