@@ -345,3 +345,43 @@ fn asama12f_a_genel_turler_ayristirma() {
         "K0261",
     );
 }
+
+#[test]
+fn asama12f_b_genel_isler_ayristirma() {
+    ok(r#"
+        kutula[T] diye bir iş oluştur:
+            x T değeri al.
+            k diye bir Kutu[T] oluştur:
+                değer x olsun.
+                etiket "oto" olsun.
+            tamamdır.
+            k sonucunu geri ver.
+        tamamdır.
+
+        çiftle[A, B] diye bir iş oluştur:
+            a A değeri ve b B değeri al.
+            a sonucunu geri ver.
+        tamamdır.
+
+        kopyala_liste[T] diye bir iş oluştur:
+            girdi T listesi al.
+            girdi'yi (öğe alıp öğe) ile dönüştür, sonucu yeni_liste olarak aklında tut.
+            yeni_liste sonucunu geri ver.
+        tamamdır.
+
+        uygula_genel[T, U] diye bir iş oluştur:
+            f (T -> U) değeri ve x T değeri al.
+            f işini x ile yap, sonucu s olarak aklında tut.
+            s sonucunu geri ver.
+        tamamdır.
+
+        kutula işini 42 ile yap, sonucu k1 olarak aklında tut.
+        boş_kutu[tam sayı] işini yap, sonucu k2 olarak aklında tut.
+        f1 kutula[tam sayı] işi olsun.
+    "#);
+
+    err_code(
+        "kotu[T, T] diye bir iş oluştur:\n    1 sonucunu geri ver.\ntamamdır.",
+        "K0261",
+    );
+}
