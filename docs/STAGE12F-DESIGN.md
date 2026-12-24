@@ -1,6 +1,6 @@
 # Aşama 12F — Kullanıcı Tanımlı Generics ve Özellikler (Traits) Teknik Tasarımı
 
-> **Durum:** 12F-A ✅ Uygulandı · Doğrulandı (Linux x86-64 Native ELF + `KADIR_LEAK_CHECK=1`) · 12F-B..12F-E Onay Bekliyor  
+> **Durum:** 12F-A & 12F-B ✅ Uygulandı · Doğrulandı (Linux x86-64 Native ELF + `KADIR_LEAK_CHECK=1`) · 12F-C..12F-E Onay Bekliyor  
 > **Kapsam:** Yalnızca Linux x86-64 native hedefi (`x86_64-unknown-linux-gnu`); mevcut 12A–12E altyapısı korunarak genişletilir.
 
 ---
@@ -244,7 +244,7 @@ tamamdır.
 
 Önerilen sıra (bağımlılık sırasına göre):
 1. **12F-A — Kullanıcı Tanımlı Genel Türler (`tür[T]`, `durum[T]`):** ✅ Tamamlandı (`TypeTemplateId`, `GenericTypeRef`, `GenericRecordTemplate`, `GenericEnumTemplate`, `mono_records`/`mono_enums`, alan/varyant çıkarımı, sonlu recursive `BağlıListe[T]` ve karşılıklı özyineleme, `K0355` büyüyen zincir + `MAX_TYPE_DEPTH = 16` koruması).
-2. **12F-B — Genel İşler ve Tür Çıkarımı (`iş[T]`):** ⏳ Onay bekliyor.
+2. **12F-B — Genel İşler ve Tür Çıkarımı (`iş[T]`):** ✅ Tamamlandı (`FuncDef.type_params`, `FuncParam.ty`, `FuncCall.type_args`, `FuncRef.type_args`, `resolve_func_type_args` ile özyinelemeli `TypeSubst` ve çelişki denetimi `K0390`, `instantiate_func` içinde `MAX_TYPE_DEPTH = 16` + büyüyen tür zinciri koruması `K0348`, birinci sınıf `AD[T] işi` ve `süz`/`dönüştür`/`katla` entegrasyonu).
 3. **12F-C — Özellik (Trait) Sistemi ve Kısıtlar (`özellik`, `uygula`, `T: Kısıt`):** Genel işler ve genel türler hazır olduktan sonra kısıt denetimi ve statik metot çözümlemesi bağlanır.
 4. **12F-D — Modül Entegrasyonu ve Monomorphization Kararlılığı:** Modüller arası şablon/özellik dışa aktarma, yetim kuralı ve büyüyen tür zinciri (`K0348`) korumaları tamamlanır.
 5. **12F-E — Test, Güvenlik Denetimi ve Dokümantasyon:** §8 test matrisinin tamamı (`KADIR_LEAK_CHECK=1` dahil) ve EN/TR dokümantasyon güncellemeleri tamamlanır.
