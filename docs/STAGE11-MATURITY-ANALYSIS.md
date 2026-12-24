@@ -24,11 +24,11 @@ Doğrudan kaynak kod taraması (`crates/*/src/*.rs`) ve `0.1.0` doğrulama sonu�
 | Boyut | Referans Diller | KADİR 0.1.0 Durumu | Somut Eksik / Engel |
 |---|---|---|---|
 | **Büyük proje geliştirme** | Go, Rust, TypeScript | Kısmi | Çok dosyalı modüller var; ancak paket ekosistemi, LSP, debugger ve test blokları eksik. |
-| **Tür sistemi gücü** | Rust, Kotlin, TypeScript | Kısmi (12A–12C) | Kayıtlar, `sabit`, `durum` (ADT) ve `eşle` eklendi; `Option`/`Result` (12D), closure (12E) ve trait (12F) sıradaki alt aşamalarda. |
-| **Karmaşık veri modelleri** | Rust, Kotlin | Güçlü-Gelişmekte | İç içe kayıtlar, sözlükler, `durum` ve eksiksiz `eşle` mevcut; parametrik genel türler (12D/12F) bekliyor. |
+| **Tür sistemi gücü** | Rust, Kotlin, TypeScript | Kısmi (12A–12D) | Kayıtlar, `sabit`, `durum`, `eşle`, yerleşik `Seçenek[T]` ve `Sonuç[T, H]` eklendi; closure (12E), kullanıcı tanımlı generics ve trait (12F) sıradaki alt aşamalarda. |
+| **Karmaşık veri modelleri** | Rust, Kotlin | Güçlü-Gelişmekte | İç içe kayıtlar, sözlükler, `durum`, `eşle` ve yerleşik parametrik `Seçenek`/`Sonuç` mevcut; kullanıcı tanımlı genel türler (12F) bekliyor. |
 | **Modülerlik** | Go, Rust | Kısmi | `kütüphanesini kullan.` ve `dışarıya aç.` çalışıyor; ancak alt paket/workspace yönetimi ve yeniden dışa aktarma (`re-export`) yok. |
 | **Soyutlama / kod tekrarı** | Rust, Kotlin, Python | Zayıf | İşler sayısal monomorphization destekliyor; ancak yüksek dereceli işler (`map`/`filter`), closure ve arayüz/trait soyutlaması yok. |
-| **Hata yönetimi ergonomisi** | Rust, Go, Python | Orta | `şunu dene ... bir hata çıkarsa` mevcut; ancak tipli hata değerleri (`Result`) veya kullanıcı tanımlı hata türleri yok. |
+| **Hata yönetimi ergonomisi** | Rust, Go, Python | Orta-İyi | `şunu dene ... bir hata çıkarsa` ve yerleşik `Sonuç[T, H]` (12D) mevcut; kullanıcı tanımlı genel hata türleri 12F'de. |
 | **Standart kütüphane** | Python, Go | Orta-Dar | JSON, HTTP, WS, SQLite, dosya ve zaman var; ancak CLI argümanları, ortam değişkeni, süreç (`Process`), matematik, RNG, `Set`, `Bayt` yok. |
 | **Geliştirici araçları** | TypeScript, Rust, Go | Zayıf | `kadir denetle` ve temel `biçimle` var; LSP, VS Code eklentisi, debugger, linter ve dokümantasyon üreticisi yok. |
 | **Test yazma kolaylığı** | Rust, Go, Python | Zayıf | `kadir test` `.beklenen` çıktı karşılaştırması yapıyor; dil içi `test "..."` bloğu ve `iddia_et` mekanizması yok. |
@@ -44,7 +44,7 @@ Doğrudan kaynak kod taraması (`crates/*/src/*.rs`) ve `0.1.0` doğrulama sonu�
 |---|---|---|---|---|
 | **Enum ve ADT (Seçenek Türleri)** | **Mevcut (12B)** | Çok yüksek (durum makineleri, hata/sonuç modelleme) | Orta | `durum` tanımı, oluşturma, eşitlik ve `KadirDurum` RC+COW runtime tamamlandı |
 | **Pattern Matching (`eşle`)** | **Mevcut (12C)** | Çok yüksek (enum ve kayıt çözümlemede deterministik akış) | Orta | Eksiksiz durum (`exhaustiveness`), ulaşılamayan kol denetimi ve karar ağacı tamamlandı |
-| **Option / Result Temsili** | **Yok (12D)** | Yüksek (`yok` belirsizliğini ve sessiz hataları azaltır) | Orta | **Aşama 12D'de** `durum` + `eşle` üzerine kur |
+| **Option / Result Temsili** | **Mevcut (12D)** | Yüksek (`yok` belirsizliğini ve sessiz hataları azaltır) | Orta | Yerleşik `Seçenek[T]` ve `Sonuç[T, H]` monomorphization ile tamamlandı |
 | **Closure / Lambda & İşleri Değişken Olarak Kullanma** | **Yok** | Yüksek (`sırala`, `süz`, `dönüştür`, callback, GUI/HTTP rotaları) | Yüksek | **Aşama 12'de ekle** (önce yakalama kuralları netleştirilerek) |
 | **Iterator Sistemi (`her biri` ötesi)** | **Kısmi** | Orta-Yüksek (büyük veri akışları, `süz`/`dönüştür`) | Orta | **Aşama 12/13'te** liste/aralık üzerine ekle |
 | **Generics & Type Constraints** | **Kısmi** (yalnız işlerde örtük) | Orta-Yüksek (genel veri yapıları) | Yüksek | **Aşama 12'de** açık genel tür parametreleri; kısıtlar **Aşama 12B** |
